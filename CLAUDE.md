@@ -1,0 +1,27 @@
+# Book Market Radar
+
+YES24·교보·알라딘 IT 도서 Top 200을 매일 GitHub Actions로 수집해 암호화하고, `docs/`를 GitHub Pages로 제공한다. 상세 설명은 `README.md`.
+
+## 읽기 범위
+- `docs/data/*.enc.json`은 암호문이다. 읽거나 `grep`하지 않는다.
+- 큰 파일(`docs/app.js`, `scripts/build_dataset.py`, `tests/test_aggregation.py`)은 함수명을 `grep`한 뒤 필요한 구간만 읽는다.
+
+## 파일 지도
+- `scripts/crawl_bookstores.py`: 서점별 `crawl_yes24` / `crawl_kyobo` / `crawl_aladin`, 통합 `crawl_all`
+- `scripts/build_dataset.py`: `TOPIC_RULES`(주제 태깅), `merge_books`(도서 매칭), `_build_period_aggregation`·`_build_all_periods`(일·주·월 집계), `build_datasets`(최종 페이로드), `compact_latest_payload`(저장용 압축 형식)
+- `scripts/crypto_utils.py`: gzip + PBKDF2 + AES-256-GCM. 브라우저 쪽 복호화는 `docs/app.js`의 `decryptEnvelope`
+- `scripts/run_pipeline.py`: 수집 → 집계 → 암호화 진입점
+- `scripts/rekey.py`, `.github/workflows/rekey.yml`: 비밀번호 변경 후 재암호화(절차는 `README.md`)
+- `docs/app.js`: 대시보드. 탭별 `render*Tab`, 이벤트는 `bindEvents`
+- `config/watchlist.json`: 자사·관심 도서 규칙
+
+## 테스트
+```bash
+.venv/Scripts/python -m unittest discover -s tests
+```
+
+## 주의
+- 평문 도서 데이터, CSV, 비밀번호를 커밋하거나 로그에 남기지 않는다.
+- `run_pipeline.py`를 기본 `--data-dir`로 실행하면 번들을 덮어쓴다. 로컬 시험은 `--data-dir`을 임시 폴더로 지정한다. 기존 히스토리를 복호화하지 못하면 종료 코드 3으로 중단한다(새로 시작하도록 되돌리지 않는다).
+- 페이로드 필드를 바꾸면 `build_dataset.py`, `docs/app.js`, 테스트를 함께 고친다.
+- `docs/app.js`나 `docs/styles.css`를 고치면 `docs/index.html`의 `?v=YYYYMMDD-N` 두 곳을 올린다.
