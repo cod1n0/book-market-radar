@@ -1,0 +1,25 @@
+# Book Market Radar (IT 도서 3사 판매지수 대시보드)
+
+YES24 · 교보문고 · 알라딘 컴퓨터/IT 분야 베스트셀러 및 판매지수를 매일 자동 수집하고, 클라이언트 사이드 AES-256-GCM 복호화 대시보드로 제공하는 정적 웹 프로젝트입니다.
+
+## 구성
+
+- `scripts/crawl_bookstores.py`: YES24(`001001003`), 교보문고(`saleCmdtClstCode=33`), 알라딘(`CID=351`) IT Top 200 수집기
+- `scripts/build_dataset.py`: 3사 도서 매칭(ISBN13 우선 + 정규화 도서명/출판사), 통합 랭킹 점수, 전일 대비 변동, 주제 태깅, Watchlist 매칭, 최근 90일 히스토리 누적
+- `scripts/crypto_utils.py`: PBKDF2-HMAC-SHA256(200,000회) + AES-256-GCM 암호화/복호화
+- `scripts/run_pipeline.py`: 크롤링 → 집계 → 암호화 번들(`docs/data/latest.enc.json`, `docs/data/history.enc.json`) 생성 엔트리포인트
+- `config/watchlist.json`: 자사·관심 출판사/도서/ISBN 추적 규칙
+- `docs/`: GitHub Pages 정적 대시보드 (Web Crypto API 클라이언트 복호화)
+- `.github/workflows/daily-crawl.yml`: 매일 07:00 KST(`0 22 * * *` UTC) 자동 수집 및 갱신
+
+## 보안 원칙
+
+- 평문 도서 데이터, CSV, 비밀번호는 절대 저장소에 커밋하지 않습니다.
+- 비밀번호는 GitHub Actions Secret(`DASHBOARD_PASSWORD`)에만 저장합니다.
+- 비밀번호 변경 시 `DASHBOARD_PASSWORD` Secret을 업데이트하고 워크플로우를 재실행합니다(기존 히스토리 재암호화가 필요하면 로컬에서 이전 비밀번호로 복호화 후 새 비밀번호로 재암호화).
+
+## 로컬 테스트
+
+```bash
+python -m unittest discover -s tests -v
+```
