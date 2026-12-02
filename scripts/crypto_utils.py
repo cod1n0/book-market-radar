@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -31,14 +32,26 @@ def _derive_key(password: str, salt: bytes, iterations: int = KDF_ITERATIONS) ->
     )
 
 
-def encrypt_json(payload: Any, password: str, iterations: int = KDF_ITERATIONS) -> dict[str, Any]:
-    """Serialize payload as compact UTF-8 JSON and encrypt with AES-256-GCM."""
+def encrypt_json(
+    payload: Any,
+    password: str,
+    iterations: int = KDF_ITERATIONS,
+    *,
+    compress: bool = True,
+) -> dict[str, Any]:
+    """Serialize payload as compact UTF-8 JSON, gzip it (optional), and encrypt with AES-256-GCM.
+
+    Compression must happen before encryption: ciphertext is incompressible, so
+    HTTP-level gzip on GitHub Pages cannot shrink the bundle.
+    """
     plaintext = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if compress:
+        plaintext = gzip.compress(plaintext, compresslevel=9, mtime=0)
     salt = os.urandom(SALT_BYTES)
     iv = os.urandom(IV_BYTES)
     key = _derive_key(password, salt, iterations=iterations)
     ciphertext = AESGCM(key).encrypt(iv, plaintext, None)
-    return {
+    envelope = {
         "v": ENVELOPE_VERSION,
         "alg": ALGORITHM,
         "iter": iterations,
@@ -46,6 +59,9 @@ def encrypt_json(payload: Any, password: str, iterations: int = KDF_ITERATIONS) 
         "iv": base64.b64encode(iv).decode("ascii"),
         "ct": base64.b64encode(ciphertext).decode("ascii"),
     }
+    if compress:
+        envelope["z"] = "gzip"
+    return envelope
 
 
 def decrypt_json(envelope: dict[str, Any], password: str) -> Any:
@@ -60,6 +76,11 @@ def decrypt_json(envelope: dict[str, Any], password: str) -> Any:
     ciphertext = base64.b64decode(envelope["ct"])
     key = _derive_key(password, salt, iterations=iterations)
     plaintext = AESGCM(key).decrypt(iv, ciphertext, None)
+    compression = envelope.get("z")
+    if compression == "gzip":
+        plaintext = gzip.decompress(plaintext)
+    elif compression:
+        raise ValueError(f"Unsupported compression: {compression}")
     return json.loads(plaintext.decode("utf-8"))
 
 

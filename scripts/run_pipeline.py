@@ -46,18 +46,24 @@ def main() -> int:
         logging.error("DASHBOARD_PASSWORD environment variable is required.")
         return 1
 
+    history_path = args.data_dir / "history.enc.json"
+    try:
+        existing_history = load_existing_history(history_path, password)
+    except Exception as exc:
+        # Never silently start over: a wrong password or corrupted file would otherwise
+        # overwrite the accumulated history with a single day and commit it.
+        logging.error(
+            "Could not decrypt existing history (%s); aborting without overwriting bundles. "
+            "Check DASHBOARD_PASSWORD or restore history.enc.json from git history.",
+            type(exc).__name__,
+        )
+        return 3
+
     crawl_result = crawl_all(limit=args.limit)
     ok_stores = [name for name, st in crawl_result["status"].items() if st["ok"]]
     if not ok_stores:
         logging.error("All 3 bookstores failed to return data; aborting without overwriting bundles.")
         return 2
-
-    history_path = args.data_dir / "history.enc.json"
-    try:
-        existing_history = load_existing_history(history_path, password)
-    except Exception as exc:
-        logging.warning("Could not decrypt existing history (%s); starting fresh history.", type(exc).__name__)
-        existing_history = {"version": 1, "days": []}
 
     watchlist = load_watchlist(args.watchlist)
     latest_payload, updated_history = build_datasets(

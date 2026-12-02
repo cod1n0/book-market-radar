@@ -4,26 +4,36 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex, nofollow, noai, noimageai" />
-  <title>IT 도서 3사 판매지수 대시보드</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231e3a5f'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='16' font-family='Georgia,serif' font-weight='700' fill='%23ffffff'%3ER%3C/text%3E%3C/svg%3E" />
+  <title>서점 3사 IT 도서 통합 순위</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='16' fill='%23231f20'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%238db33a'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&family=Noto+Serif+KR:wght@600;700&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261202-3" />
+  <link rel="stylesheet" href="./styles.css?v=20261202-4" />
 </head>
 <body>
-  <!-- Password Gate -->
-  <main id="gate-view" class="gate-shell" aria-labelledby="gate-title">
-    <section class="gate-card">
-      <div class="gate-kicker">BOOK MARKET RADAR · PRIVATE</div>
-      <h1 id="gate-title" class="gate-title">IT 도서 3사 판매지수 대시보드</h1>
-      <p class="gate-desc">
-        YES24 · 교보문고 · 알라딘 컴퓨터/IT 분야 일별·주별·월별 베스트셀러 및 판매지수 데이터를 브라우저에서 직접 복호화해 열람합니다.
-      </p>
+  <!-- Loading (shown while restoring a saved session) -->
+  <div id="loading-view" class="loading-view page" hidden aria-live="polite">
+    <p class="loading-text"><span class="band">불러오는 중</span></p>
+    <p id="loading-detail" class="loading-detail">데이터를 내려받아 복호화하고 있습니다.</p>
+  </div>
 
+  <!-- Password Gate -->
+  <main id="gate-view" class="gate page" aria-labelledby="gate-title">
+    <section class="gate-hero">
+      <h1 id="gate-title" class="gate-title">
+        <span>YES24 · 교보문고 · 알라딘</span>
+        <span>컴퓨터/IT 베스트셀러를</span>
+        <span>매일 한곳에서 봅니다</span>
+      </h1>
+      <p class="gate-tag"><span class="band">비공개 대시보드</span></p>
+      <p class="gate-who">서점 3사 IT 도서 통합 순위</p>
+    </section>
+
+    <section class="gate-body">
       <form id="unlock-form" class="gate-form" novalidate>
         <label for="password-input" class="field-label">접속 비밀번호</label>
         <div class="password-row">
@@ -36,105 +46,80 @@
             autocomplete="current-password"
             required
           />
-          <button type="button" id="toggle-pw-btn" class="ghost-btn" aria-label="비밀번호 표시 전환">
-            표시
-          </button>
+          <button type="button" id="toggle-pw-btn" class="text-btn" aria-label="비밀번호 표시 전환">표시</button>
         </div>
         <p id="gate-error" class="gate-error" role="alert" hidden></p>
-        <button type="submit" id="unlock-btn" class="primary-btn">잠금 해제</button>
+        <button type="submit" id="unlock-btn" class="button">잠금 해제</button>
       </form>
-
-      <footer class="gate-foot">
-        AES-256-GCM · PBKDF2-SHA256 (Client-side Web Crypto)
-      </footer>
+      <p class="gate-foot">데이터는 암호화되어 있고, 이 브라우저 안에서만 풀립니다.</p>
     </section>
   </main>
 
   <!-- Unlocked Dashboard -->
-  <div id="app-view" class="app-shell" hidden>
-    <header class="topbar">
-      <div class="container topbar-inner">
-        <div class="brand-block">
-          <div class="brand-kicker">COMPUTER &amp; IT BOOK MARKET RADAR</div>
-          <h1 class="brand-title">IT 도서 3사 판매지수 대시보드</h1>
-        </div>
-        <div class="topbar-meta">
-          <div class="date-meta">
-            <span class="meta-label">최신 수집 (KST)</span>
-            <strong id="meta-date" class="meta-value">—</strong>
-            <span id="meta-fetched" class="meta-sub"></span>
-          </div>
-          <div id="store-badges" class="store-badges" aria-label="3사 수집 상태"></div>
-          <button type="button" id="logout-btn" class="outline-btn">로그아웃</button>
-        </div>
-      </div>
+  <div id="app-view" hidden>
+    <header class="site-head page">
+      <a class="name" href="./">서점 3사 IT 도서 통합 순위</a>
+      <nav aria-label="대시보드 섹션">
+        <ul class="tab-bar" role="tablist">
+          <li><button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="unified">통합 랭킹</button></li>
+          <li><button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="movers">급상승·신규</button></li>
+          <li><button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="stats">기간별 통계</button></li>
+          <li><button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="raw">서점별 원본</button></li>
+          <li><button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="watchlist">관심 도서</button></li>
+        </ul>
+      </nav>
     </header>
 
-    <main class="container main-content">
+    <main class="page main">
+      <!-- Status line -->
+      <section class="status-line" aria-label="수집 상태">
+        <span class="status-date"><strong id="meta-date">—</strong> <span id="meta-fetched" class="muted"></span></span>
+        <span id="store-badges" class="store-badges" aria-label="3사 수집 상태"></span>
+        <button type="button" id="logout-btn" class="text-btn">로그아웃</button>
+      </section>
+
       <!-- Period Control Bar -->
       <section id="period-bar" class="period-bar" aria-label="집계 기간 선택">
-        <div class="period-bar-left">
-          <span class="period-bar-label">집계 단위</span>
-          <div class="period-switcher" role="group" aria-label="일별 주별 월별 전환">
-            <button type="button" class="period-seg-btn is-active" data-granularity="daily" aria-pressed="true">일별</button>
-            <button type="button" class="period-seg-btn" data-granularity="weekly" aria-pressed="false">주별</button>
-            <button type="button" class="period-seg-btn" data-granularity="monthly" aria-pressed="false">월별</button>
-          </div>
+        <div class="seg" role="group" aria-label="일별 주별 월별 전환">
+          <button type="button" class="seg-btn period-seg-btn is-active" data-granularity="daily" aria-pressed="true">일별</button>
+          <button type="button" class="seg-btn period-seg-btn" data-granularity="weekly" aria-pressed="false">주별</button>
+          <button type="button" class="seg-btn period-seg-btn" data-granularity="monthly" aria-pressed="false">월별</button>
         </div>
-        <div class="period-bar-right">
-          <label for="period-select" class="period-bar-label">기준 기간</label>
-          <select id="period-select" class="select-input period-select" aria-label="기간 선택"></select>
-          <span id="period-badge" class="period-badge">—</span>
-        </div>
+        <label class="period-pick">
+          <span class="sr-only">기준 기간</span>
+          <select id="period-select" class="select-input" aria-label="기간 선택"></select>
+        </label>
+        <span id="period-badge" class="period-badge muted">—</span>
       </section>
 
       <!-- KPI Strip -->
       <section class="kpi-grid" aria-label="주요 지표">
-        <article class="kpi-card">
+        <article class="kpi">
           <span class="kpi-label">통합 수집 도서</span>
           <strong id="kpi-total" class="kpi-value">—</strong>
           <span id="kpi-total-sub" class="kpi-sub">3사 중복 통합 기준</span>
         </article>
-        <article class="kpi-card">
+        <article class="kpi">
           <span class="kpi-label">3사 교차 진입</span>
           <strong id="kpi-overlap" class="kpi-value">—</strong>
           <span id="kpi-overlap-sub" class="kpi-sub">2사 이상 —</span>
         </article>
-        <article class="kpi-card">
-          <span id="kpi-top-label" class="kpi-label">주목 도서</span>
-          <strong id="kpi-top-title" class="kpi-value kpi-value-text">—</strong>
-          <span id="kpi-top-sub" class="kpi-sub">—</span>
-        </article>
-        <article class="kpi-card">
+        <article class="kpi">
           <span id="kpi-new-label" class="kpi-label">신규 진입</span>
           <strong id="kpi-new" class="kpi-value">—</strong>
           <span id="kpi-new-sub" class="kpi-sub">—</span>
         </article>
-        <article class="kpi-card kpi-card-link" id="kpi-watch-card" tabindex="0" role="button">
+        <article class="kpi kpi-link" id="kpi-watch-card" tabindex="0" role="button" aria-label="관심 도서 탭 열기">
           <span class="kpi-label">자사·관심 도서</span>
           <strong id="kpi-watched" class="kpi-value">—</strong>
-          <span class="kpi-sub">클릭하여 Watchlist 보기</span>
+          <span class="kpi-sub">관심 도서 보기 →</span>
+        </article>
+        <article class="kpi kpi-wide">
+          <span id="kpi-top-label" class="kpi-label">주목 도서</span>
+          <strong id="kpi-top-title" class="kpi-title">—</strong>
+          <span id="kpi-top-sub" class="kpi-sub">—</span>
         </article>
       </section>
-
-      <!-- Tabs Navigation -->
-      <nav class="tab-bar" role="tablist" aria-label="대시보드 섹션">
-        <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="unified">
-          3사 통합 랭킹
-        </button>
-        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="movers">
-          급상승 &amp; 신규 진입
-        </button>
-        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="stats">
-          기간별 통계
-        </button>
-        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="raw">
-          서점별 원본 랭킹
-        </button>
-        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="watchlist">
-          자사·관심 도서
-        </button>
-      </nav>
 
       <!-- Search & Filter Bar -->
       <section id="filter-bar" class="filter-bar" aria-label="검색 및 필터">
@@ -143,92 +128,90 @@
             id="search-input"
             type="search"
             class="text-input search-input"
-            placeholder="도서명, 저자, 출판사 검색..."
+            placeholder="도서명, 저자, 출판사, ISBN"
             aria-label="도서 검색"
           />
           <select id="publisher-select" class="select-input" aria-label="출판사 필터">
             <option value="">전체 출판사</option>
           </select>
           <select id="overlap-select" class="select-input" aria-label="교차 진입 필터">
-            <option value="all">전체 진입 (1~3사)</option>
+            <option value="all">진입 서점 전체</option>
             <option value="3">3사 모두 진입</option>
             <option value="2">2사 이상 진입</option>
           </select>
-          <button type="button" id="reset-filters-btn" class="ghost-btn">필터 초기화</button>
+          <button type="button" id="reset-filters-btn" class="text-btn">초기화</button>
         </div>
-        <div id="topic-pills" class="topic-pills" aria-label="주제 태그 필터"></div>
+        <div id="topic-pills" class="topic-pills" aria-label="주제 필터"></div>
       </section>
 
       <!-- TAB 1: Unified Ranking & Period Matrix -->
       <section id="panel-unified" class="tab-panel" role="tabpanel">
-        <div class="panel-header">
-          <div>
-            <h2 id="unified-section-title" class="section-title">3사 통합 IT 베스트셀러 랭킹</h2>
-            <p id="unified-section-desc" class="section-desc">
-              각 서점 순위 점수(1~200위)와 다중 서점 교차 진입 가산점을 합산해 100점 만점으로 산출합니다. 행을 클릭하면 상세 추이를 볼 수 있습니다.
-            </p>
-          </div>
-          <div id="unified-count" class="result-count"></div>
+        <div class="rule">
+          <span class="line" aria-hidden="true"></span>
+          <h2 id="unified-section-title" class="heading">3사 통합 랭킹</h2>
+        </div>
+        <div class="panel-head">
+          <p id="unified-section-desc" class="section-desc"></p>
+          <span id="unified-count" class="result-count"></span>
         </div>
 
-        <div class="ranking-toolbar" aria-label="랭킹 보기 방식">
-          <div class="view-switcher" role="group" aria-label="표시 형식 전환">
-            <button type="button" class="view-seg-btn is-active" data-view="standard" aria-pressed="true">기본 랭킹</button>
-            <button type="button" class="view-seg-btn" data-view="rank-matrix" aria-pressed="false">순위 변동표</button>
-            <button type="button" class="view-seg-btn" data-view="sales-matrix" aria-pressed="false">판매지수 변동표</button>
+        <div class="ranking-toolbar">
+          <div class="seg" role="group" aria-label="표시 형식 전환">
+            <button type="button" class="seg-btn view-seg-btn is-active" data-view="standard" aria-pressed="true">기본 랭킹</button>
+            <button type="button" class="seg-btn view-seg-btn" data-view="rank-matrix" aria-pressed="false">순위 변동표</button>
+            <button type="button" class="seg-btn view-seg-btn" data-view="sales-matrix" aria-pressed="false">판매지수 변동표</button>
           </div>
           <div id="matrix-controls" class="matrix-controls" hidden>
-            <select id="matrix-metric-select" class="select-input compact-select" aria-label="변동표 기준 지표"></select>
-            <select id="matrix-window-select" class="select-input compact-select" aria-label="표시 기간 수">
+            <select id="matrix-metric-select" class="select-input" aria-label="변동표 기준 지표"></select>
+            <select id="matrix-window-select" class="select-input" aria-label="표시 기간 수">
               <option value="12">최근 12개 기간</option>
               <option value="24">최근 24개 기간</option>
-              <option value="all">전체 누적 기간</option>
+              <option value="all">전체 기간</option>
             </select>
           </div>
         </div>
 
-        <div id="matrix-hint-banner" class="notice-banner" hidden></div>
+        <div id="matrix-hint-banner" class="notice" hidden></div>
 
         <div id="standard-table-wrap" class="table-wrap">
           <table class="data-table" id="unified-table">
             <thead>
               <tr>
-                <th class="col-rank sortable" data-sort="rank">통합순위</th>
+                <th class="col-rank sortable" data-sort="rank">순위</th>
                 <th class="col-delta sortable" data-sort="delta_rank">변동</th>
-                <th class="col-period-days sortable" id="th-period-days" data-sort="days_in_period" hidden>진입일수<span class="th-sub">평균 · 최고순위</span></th>
-                <th class="col-book sortable" data-sort="title">도서 정보</th>
+                <th class="col-period-days sortable" id="th-period-days" data-sort="days_in_period" hidden>진입일수<span class="th-sub">평균 · 최고</span></th>
+                <th class="col-book sortable" data-sort="title">도서</th>
                 <th class="col-spark">추이</th>
                 <th class="col-store sortable" data-sort="yes24_rank">YES24<span class="th-sub">순위 · 판매지수</span></th>
                 <th class="col-store sortable" data-sort="kyobo_rank">교보문고<span class="th-sub">순위 · 평점</span></th>
-                <th class="col-store sortable" data-sort="aladin_rank">알라딘<span class="th-sub">순위 · 세일즈P</span></th>
-                <th class="col-score sortable" data-sort="score">통합점수</th>
+                <th class="col-store sortable" data-sort="aladin_rank">알라딘<span class="th-sub">순위 · 세일즈포인트</span></th>
+                <th class="col-score sortable" data-sort="score">점수</th>
               </tr>
             </thead>
             <tbody id="unified-tbody"></tbody>
           </table>
         </div>
 
-        <div id="matrix-table-wrap" class="table-wrap matrix-table-wrap" hidden>
+        <div id="matrix-table-wrap" class="table-wrap matrix-wrap" hidden>
           <table class="data-table matrix-table" id="matrix-table">
             <thead id="matrix-thead"></thead>
             <tbody id="matrix-tbody"></tbody>
           </table>
         </div>
 
-        <div id="unified-pagination" class="pagination"></div>
+        <nav id="unified-pagination" class="pagination" aria-label="페이지"></nav>
       </section>
 
       <!-- TAB 2: Rising & New Entries -->
       <section id="panel-movers" class="tab-panel" role="tabpanel" hidden>
-        <div id="day1-banner" class="notice-banner" hidden></div>
+        <div id="day1-banner" class="notice" hidden></div>
         <div class="movers-grid">
           <div class="movers-block">
-            <div class="panel-header">
-              <div>
-                <h2 id="movers-left-title" class="section-title">전일 대비 급상승 도서</h2>
-                <p id="movers-left-desc" class="section-desc"></p>
-              </div>
+            <div class="rule">
+              <span class="line" aria-hidden="true"></span>
+              <h2 id="movers-left-title" class="heading">판매지수 급상승</h2>
             </div>
+            <p id="movers-left-desc" class="section-desc"></p>
             <div class="table-wrap">
               <table class="data-table compact-table">
                 <thead id="movers-left-thead"></thead>
@@ -238,12 +221,11 @@
           </div>
 
           <div class="movers-block">
-            <div class="panel-header">
-              <div>
-                <h2 id="movers-right-title" class="section-title">신규 진입 도서</h2>
-                <p id="movers-right-desc" class="section-desc"></p>
-              </div>
+            <div class="rule">
+              <span class="line" aria-hidden="true"></span>
+              <h2 id="movers-right-title" class="heading">순위 급상승</h2>
             </div>
+            <p id="movers-right-desc" class="section-desc"></p>
             <div class="table-wrap">
               <table class="data-table compact-table">
                 <thead id="movers-right-thead"></thead>
@@ -253,12 +235,11 @@
           </div>
 
           <div id="movers-new-block" class="movers-block movers-block-wide" hidden>
-            <div class="panel-header">
-              <div>
-                <h2 id="movers-new-title" class="section-title">신규 진입 도서</h2>
-                <p id="movers-new-desc" class="section-desc"></p>
-              </div>
+            <div class="rule">
+              <span class="line" aria-hidden="true"></span>
+              <h2 id="movers-new-title" class="heading">신규 진입</h2>
             </div>
+            <p id="movers-new-desc" class="section-desc"></p>
             <div class="table-wrap">
               <table class="data-table compact-table">
                 <thead id="movers-new-thead"></thead>
@@ -269,45 +250,39 @@
         </div>
       </section>
 
-      <!-- TAB 3: Period Statistics (Trend · Topics · Publishers) -->
+      <!-- TAB 3: Period Statistics -->
       <section id="panel-stats" class="tab-panel" role="tabpanel" hidden>
-        <!-- Trend Chart Card -->
         <div class="stats-section">
-          <div class="panel-header">
-            <div>
-              <h2 id="stats-trend-title" class="section-title">기간별 추이</h2>
-              <p id="stats-trend-desc" class="section-desc">
-                일별·주별·월별 누적 스냅샷에 따른 시장 지표 변화를 확인합니다. 막대를 클릭하면 해당 기간으로 전환됩니다.
-              </p>
-            </div>
-            <div class="metric-switcher" role="group" aria-label="추이 지표 선택">
-              <button type="button" class="metric-seg-btn is-active" data-metric="avg_yes24_sales">평균 판매지수</button>
-              <button type="button" class="metric-seg-btn" data-metric="total_books">통합 도서 수</button>
-              <button type="button" class="metric-seg-btn" data-metric="overlap3_count">3사 교차 권수</button>
+          <div class="rule">
+            <span class="line" aria-hidden="true"></span>
+            <h2 id="stats-trend-title" class="heading">기간별 추이</h2>
+          </div>
+          <div class="panel-head">
+            <p id="stats-trend-desc" class="section-desc">막대를 누르면 그 기간으로 바뀝니다.</p>
+            <div class="seg" role="group" aria-label="추이 지표 선택">
+              <button type="button" class="seg-btn metric-seg-btn is-active" data-metric="avg_yes24_sales">평균 판매지수</button>
+              <button type="button" class="seg-btn metric-seg-btn" data-metric="total_books">통합 도서 수</button>
+              <button type="button" class="seg-btn metric-seg-btn" data-metric="overlap3_count">3사 교차 권수</button>
             </div>
           </div>
-          <div class="stats-chart-card">
-            <div id="stats-trend-chart" class="stats-chart-box"></div>
-            <div id="stats-trend-summary" class="stats-summary-strip"></div>
-          </div>
+          <div id="stats-trend-chart" class="stats-chart-box"></div>
+          <div id="stats-trend-summary" class="stats-summary"></div>
         </div>
 
-        <!-- Topic Market Share Table -->
         <div class="stats-section">
-          <div class="panel-header">
-            <div>
-              <h2 id="stats-topic-title" class="section-title">세부 주제별 시장 현황</h2>
-              <p class="section-desc">
-                선택한 기간의 세부 주제별 도서 수, 점수 점유율 및 대표 도서 현황입니다. 행을 클릭하면 해당 주제로 필터링된 랭킹을 봅니다.
-              </p>
-            </div>
-            <div id="stats-topic-count" class="result-count"></div>
+          <div class="rule">
+            <span class="line" aria-hidden="true"></span>
+            <h2 id="stats-topic-title" class="heading">주제별 시장 현황</h2>
+          </div>
+          <div class="panel-head">
+            <p class="section-desc">행을 누르면 그 주제로 걸러 낸 랭킹을 봅니다.</p>
+            <span id="stats-topic-count" class="result-count"></span>
           </div>
           <div class="table-wrap">
             <table class="data-table" id="topic-stats-table">
               <thead>
                 <tr>
-                  <th>세부 주제</th>
+                  <th>주제</th>
                   <th class="num-col">도서 수</th>
                   <th class="share-col">도서 비율</th>
                   <th class="num-col">주제 점수</th>
@@ -322,16 +297,14 @@
           </div>
         </div>
 
-        <!-- Publisher Market Share Table -->
         <div class="stats-section">
-          <div class="panel-header">
-            <div>
-              <h2 id="stats-pub-title" class="section-title">출판사별 시장 점유율</h2>
-              <p class="section-desc">
-                선택한 기간 기준 상위 출판사의 진입 권수 및 통합 점수 점유율입니다. 행을 클릭하면 해당 출판사 도서만 모아 봅니다.
-              </p>
-            </div>
-            <div id="stats-pub-count" class="result-count"></div>
+          <div class="rule">
+            <span class="line" aria-hidden="true"></span>
+            <h2 id="stats-pub-title" class="heading">출판사별 점유율</h2>
+          </div>
+          <div class="panel-head">
+            <p class="section-desc">행을 누르면 그 출판사 도서만 모아 봅니다.</p>
+            <span id="stats-pub-count" class="result-count"></span>
           </div>
           <div class="table-wrap">
             <table class="data-table" id="publisher-stats-table">
@@ -349,20 +322,24 @@
               <tbody id="publisher-stats-tbody"></tbody>
             </table>
           </div>
-          <div id="publisher-stats-more" class="stats-more-wrap"></div>
+          <div id="publisher-stats-more" class="more"></div>
         </div>
       </section>
 
       <!-- TAB 4: Store Raw Rankings -->
       <section id="panel-raw" class="tab-panel" role="tabpanel" hidden>
-        <div id="raw-period-note" class="notice-banner" hidden></div>
-        <div class="panel-header">
-          <div class="store-switcher" role="group" aria-label="서점 선택">
-            <button type="button" class="seg-btn is-active" data-store="yes24">YES24 (IT모바일)</button>
-            <button type="button" class="seg-btn" data-store="kyobo">교보문고 (컴퓨터/IT)</button>
-            <button type="button" class="seg-btn" data-store="aladin">알라딘 (컴퓨터/모바일)</button>
+        <div class="rule">
+          <span class="line" aria-hidden="true"></span>
+          <h2 class="heading">서점별 원본 순위</h2>
+        </div>
+        <div id="raw-period-note" class="notice" hidden></div>
+        <div class="panel-head">
+          <div class="seg" role="group" aria-label="서점 선택">
+            <button type="button" class="seg-btn store-seg-btn is-active" data-store="yes24">YES24</button>
+            <button type="button" class="seg-btn store-seg-btn" data-store="kyobo">교보문고</button>
+            <button type="button" class="seg-btn store-seg-btn" data-store="aladin">알라딘</button>
           </div>
-          <div id="raw-count" class="result-count"></div>
+          <span id="raw-count" class="result-count"></span>
         </div>
         <div class="table-wrap">
           <table class="data-table" id="raw-table">
@@ -374,30 +351,27 @@
 
       <!-- TAB 5: Watchlist -->
       <section id="panel-watchlist" class="tab-panel" role="tabpanel" hidden>
-        <div class="panel-header">
-          <div>
-            <h2 id="watchlist-section-title" class="section-title">자사·관심 도서 모니터링 (Watchlist)</h2>
-            <p class="section-desc">
-              <code>config/watchlist.json</code>에 등록된 출판사·도서명·ISBN 기준으로 선택한 기간의 3사 IT 베스트셀러 진입 현황을 추적합니다.
-            </p>
-          </div>
+        <div class="rule">
+          <span class="line" aria-hidden="true"></span>
+          <h2 id="watchlist-section-title" class="heading">자사·관심 도서</h2>
         </div>
+        <p class="section-desc">
+          <code>config/watchlist.json</code>에 등록한 출판사·도서명·ISBN이 선택한 기간의 3사 IT 순위에 든 현황입니다.
+        </p>
         <div id="watchlist-rules" class="watchlist-rules"></div>
         <div id="watchlist-content"></div>
       </section>
     </main>
 
-    <footer class="site-footer">
-      <div class="container footer-inner">
-        <span>IT 도서 3사 판매지수 대시보드 · 매일 07:00 KST 자동 업데이트</span>
-        <span id="footer-history-info"></span>
-      </div>
+    <footer class="site-foot page">
+      <span>서점 3사 IT 도서 통합 순위 · 매일 07:00 KST 자동 수집</span>
+      <span id="footer-history-info"></span>
     </footer>
   </div>
 
   <!-- Detail Modal -->
   <div id="detail-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">
-    <div class="modal-sheet">
+    <div class="modal-sheet" tabindex="-1">
       <div class="modal-head">
         <div>
           <div id="modal-badges" class="modal-badges"></div>
@@ -405,14 +379,14 @@
           <p id="modal-subtitle" class="modal-subtitle"></p>
           <p id="modal-meta" class="modal-meta"></p>
         </div>
-        <button type="button" id="modal-close-btn" class="ghost-btn" aria-label="닫기">닫기 ✕</button>
+        <button type="button" id="modal-close-btn" class="text-btn" aria-label="닫기">닫기 ✕</button>
       </div>
 
       <div id="modal-stores" class="modal-store-grid"></div>
 
       <div class="modal-chart-section">
         <div class="chart-header">
-          <h3 class="chart-title">일자별 추이 (최대 365일 누적)</h3>
+          <h3 class="chart-title">일자별 순위 추이</h3>
           <div id="chart-legend" class="chart-legend"></div>
         </div>
         <div id="modal-chart" class="chart-box"></div>
@@ -422,6 +396,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261202-3" defer></script>
+  <script src="./app.js?v=20261202-4" defer></script>
 </body>
 </html>

@@ -57,6 +57,19 @@ const state = {
   page: 1,
 };
 
+// Chart palette, kept in sync with :root tokens in styles.css
+const COLORS = {
+  ink: "#231f20",
+  muted: "#57585a",
+  faint: "#a8a9ad",
+  band: "#e6e7e9",
+  paper: "#ffffff",
+  leaf: "#8db33a",
+  leafDeep: "#5f7f1f",
+  rust: "#b0602c",
+  slate: "#5b6f8c",
+};
+
 const $ = (id) => document.getElementById(id);
 
 function escapeHtml(value) {
@@ -118,8 +131,40 @@ async function decryptEnvelope(envelope, password) {
     aesKey,
     ct
   );
-  const decoded = new TextDecoder().decode(plainBuffer);
+  let bytes = plainBuffer;
+  if (envelope.z === "gzip") {
+    if (typeof DecompressionStream === "undefined") {
+      throw new Error("이 브라우저는 압축 해제를 지원하지 않습니다. 최신 Chrome·Edge·Safari·Firefox로 접속해 주세요.");
+    }
+    const stream = new Blob([plainBuffer]).stream().pipeThrough(new DecompressionStream("gzip"));
+    bytes = await new Response(stream).arrayBuffer();
+  } else if (envelope.z) {
+    throw new Error(`지원하지 않는 압축 형식입니다: ${envelope.z}`);
+  }
+  const decoded = new TextDecoder().decode(bytes);
   return JSON.parse(decoded);
+}
+
+/* Re-expand the compact transport shape written by build_dataset.compact_latest_payload */
+function hydratePayload(payload) {
+  if (!payload || !payload.compact || !payload.catalog || !payload.periods) return payload;
+  const catalog = payload.catalog;
+  const LIST_KEYS = ["rising", "rising_sales", "rising_rank", "new_entries"];
+  Object.values(payload.periods).forEach((bucket) => {
+    Object.values(bucket.items || {}).forEach((p) => {
+      p.rankings = (p.rankings || []).map((r) => ({ ...(catalog[r.id] || {}), ...r }));
+      const byId = new Map(p.rankings.map((r) => [r.id, r]));
+      LIST_KEYS.forEach((key) => {
+        if (!Array.isArray(p[key])) return;
+        p[key] = p[key]
+          .map((entry) => (typeof entry === "string" ? byId.get(entry) : { ...(catalog[entry.id] || {}), ...entry }))
+          .filter(Boolean);
+      });
+    });
+  });
+  delete payload.catalog;
+  delete payload.compact;
+  return payload;
 }
 
 let cachedEnvelope = null;
@@ -145,44 +190,93 @@ function showGateError(message) {
   }
 }
 
+function showView(name) {
+  $("loading-view").hidden = name !== "loading";
+  $("gate-view").hidden = name !== "gate";
+  $("app-view").hidden = name !== "app";
+}
+
+function storageGet(key) {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function storageSet(key, value) {
+  try {
+    if (value === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, value);
+  } catch {
+    /* storage unavailable (private mode etc.) — session simply won't persist */
+  }
+}
+
 async function tryUnlock(password, { silentFail = false } = {}) {
   const btn = $("unlock-btn");
   btn.disabled = true;
-  btn.textContent = "복호화 중...";
+  btn.textContent = "여는 중…";
   showGateError("");
 
+  let payload;
   try {
     const envelope = await fetchEncryptedBundle();
-    const payload = await decryptEnvelope(envelope, password);
-    state.data = normalizePayload(payload);
-    sessionStorage.setItem(SESSION_KEY, password);
-    $("password-input").value = "";
-    $("gate-view").hidden = true;
-    $("app-view").hidden = false;
-    initDashboard();
-    return true;
+    payload = await decryptEnvelope(envelope, password);
   } catch (err) {
-    sessionStorage.removeItem(SESSION_KEY);
+    storageSet(SESSION_KEY, null);
+    showView("gate");
     if (!silentFail) {
       const msg =
         err && err.name === "OperationError"
-          ? "비밀번호가 일치하지 않습니다. 다시 확인해 주세요."
-          : err?.message || "복호화에 실패했습니다. 비밀번호를 확인해 주세요.";
+          ? "비밀번호가 맞지 않습니다. 다시 확인해 주세요."
+          : err?.message || "데이터를 열지 못했습니다. 잠시 후 다시 시도해 주세요.";
       showGateError(msg);
+      $("password-input").focus();
     }
     return false;
   } finally {
     btn.disabled = false;
     btn.textContent = "잠금 해제";
   }
+
+  // Decryption succeeded: the password is right even if rendering fails below.
+  state.data = normalizePayload(hydratePayload(payload));
+  storageSet(SESSION_KEY, password);
+  $("password-input").value = "";
+  showView("app");
+  try {
+    initDashboard();
+  } catch (err) {
+    console.error(err);
+    const main = document.querySelector("#app-view .main");
+    const box = document.createElement("div");
+    box.className = "notice is-error";
+    box.textContent = `화면을 그리는 중 오류가 났습니다: ${err?.message || err}. 새로 고침해 보세요.`;
+    main.prepend(box);
+  }
+  return true;
 }
 
 function logout() {
-  sessionStorage.removeItem(SESSION_KEY);
+  storageSet(SESSION_KEY, null);
   state.data = null;
   cachedEnvelope = null;
-  $("app-view").hidden = true;
-  $("gate-view").hidden = false;
+  Object.assign(state, {
+    activeTab: "unified",
+    rankingView: "standard",
+    userPickedRankingView: false,
+    search: "",
+    publisher: "",
+    overlap: "all",
+    topic: "",
+    sortKey: "rank",
+    sortDir: "asc",
+    page: 1,
+  });
+  $("search-input").value = "";
+  $("overlap-select").value = "all";
+  showView("gate");
   showGateError("");
   $("password-input").focus();
 }
@@ -394,7 +488,7 @@ function renderKpis(period) {
 
   const top = kpi.top_highlight;
   if (period.has_prev && top && top.delta_rank > 0) {
-    $("kpi-top-label").textContent = `${prevPrefix} 대비 급상승 1위`;
+    $("kpi-top-label").textContent = `${prevPrefix} 대비 급상승 1위 (통합 100위 안)`;
     $("kpi-top-title").textContent = top.title;
     $("kpi-top-sub").textContent = `통합 ${top.rank}위 (▲${top.delta_rank}) · ${top.publisher}`;
   } else if (top) {
@@ -480,8 +574,9 @@ function sortBooks(books) {
   return [...books].sort((a, b) => {
     const va = a[key];
     const vb = b[key];
-    if (va === null || va === undefined) return 1;
-    if (vb === null || vb === undefined) return -1;
+    const aNull = va === null || va === undefined;
+    const bNull = vb === null || vb === undefined;
+    if (aNull || bNull) return aNull === bNull ? 0 : aNull ? 1 : -1;
     if (typeof va === "string") {
       return va.localeCompare(vb, "ko") * dir;
     }
@@ -499,8 +594,8 @@ function renderDeltaBadge(delta, isNew) {
 
 function renderInlineDelta(delta, suffix = "") {
   if (delta === null || delta === undefined || delta === 0) return "";
-  if (delta > 0) return `<span class="store-cell-delta" style="color:var(--up)">▲${fmtNum(delta)}${suffix}</span>`;
-  return `<span class="store-cell-delta" style="color:var(--down)">▼${fmtNum(Math.abs(delta))}${suffix}</span>`;
+  if (delta > 0) return `<span class="store-cell-delta is-up">▲${fmtNum(delta)}${suffix}</span>`;
+  return `<span class="store-cell-delta is-down">▼${fmtNum(Math.abs(delta))}${suffix}</span>`;
 }
 
 function formatShortPeriodHeader(granularity, pObj) {
@@ -547,7 +642,7 @@ function buildMatrixLookup(granularity, periodKeys) {
   return lookup;
 }
 
-function renderInlineSparkline(points, { invert = true, color = "#1e3a5f", unit = "위" } = {}) {
+function renderInlineSparkline(points, { invert = true, color = COLORS.ink, unit = "위" } = {}) {
   // points: [{ label, value: number|null, isActive: boolean }]
   const valid = points.filter((p) => p.value !== null && p.value !== undefined);
   if (!valid.length) {
@@ -575,7 +670,7 @@ function renderInlineSparkline(points, { invert = true, color = "#1e3a5f", unit 
     const cy = h / 2;
     return `
       <svg class="sparkline-svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${escapeHtml(tooltip)}">
-        <line x1="${padX}" y1="${cy}" x2="${w - padX}" y2="${cy}" stroke="#e2e8f0" stroke-dasharray="2,2" />
+        <line x1="${padX}" y1="${cy}" x2="${w - padX}" y2="${cy}" stroke="${COLORS.band}" stroke-dasharray="2,2" />
         <circle cx="${cx}" cy="${cy}" r="3" fill="${color}" />
         <title>${escapeHtml(tooltip)}</title>
       </svg>
@@ -602,7 +697,7 @@ function renderInlineSparkline(points, { invert = true, color = "#1e3a5f", unit 
   const dots = coords
     .map((c) =>
       c.isActive
-        ? `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3.2" fill="${color}" stroke="#ffffff" stroke-width="1.2" />`
+        ? `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3.2" fill="${COLORS.leaf}" stroke="${color}" stroke-width="1.2" />`
         : `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="1.8" fill="${color}" opacity="0.65" />`
     )
     .join("");
@@ -716,7 +811,7 @@ function renderStandardRankingTable(period) {
           isActive: pk === period.period,
         };
       });
-      const sparkHtml = renderInlineSparkline(sparkPts, { invert: true, color: "#1e3a5f", unit: "위" });
+      const sparkHtml = renderInlineSparkline(sparkPts, { invert: true, color: COLORS.ink, unit: "위" });
 
       const yCell = b.yes24_rank
         ? `<span class="store-cell-rank">${b.yes24_rank}위</span>${renderInlineDelta(b.yes24_delta)}<span class="store-cell-sub">${b.yes24_sales !== null && b.yes24_sales !== undefined ? fmtNum(b.yes24_sales) : "—"}${renderInlineDelta(b.yes24_sales_delta)}</span>`
@@ -731,7 +826,7 @@ function renderStandardRankingTable(period) {
         : `<span class="cell-empty">—</span>`;
 
       return `
-        <tr class="${rowCls}" data-book-id="${escapeHtml(b.id)}">
+        <tr class="${rowCls}" data-book-id="${escapeHtml(b.id)}" tabindex="0">
           <td class="col-rank"><span class="${rankCls}">${rank}</span></td>
           <td class="col-delta">${renderDeltaBadge(b.delta_rank, b.is_new)}</td>
           ${periodDaysCell}
@@ -827,10 +922,10 @@ function renderMatrixRankingTable(period) {
 
   $("matrix-thead").innerHTML = `
     <tr>
-      <th class="col-rank">기준순위</th>
+      <th class="col-rank">순위</th>
+      <th class="matrix-book-col">도서 · 출판사</th>
       <th class="col-delta">${isSales ? "증감" : "변동"}</th>
-      <th class="matrix-topic-col">세부 주제</th>
-      <th class="matrix-book-col">도서명 · 출판사</th>
+      <th class="matrix-topic-col">주제</th>
       <th class="col-spark">추이</th>
       ${periodColsHtml}
     </tr>
@@ -883,7 +978,7 @@ function renderMatrixRankingTable(period) {
       });
       const sparkHtml = renderInlineSparkline(sparkPts, {
         invert: !isSales,
-        color: isSales ? "#0f766e" : "#1e3a5f",
+        color: isSales ? COLORS.leafDeep : COLORS.ink,
         unit: isSales ? "" : "위",
       });
 
@@ -912,10 +1007,8 @@ function renderMatrixRankingTable(period) {
         .join("");
 
       return `
-        <tr class="${rowCls}" data-book-id="${escapeHtml(b.id)}">
+        <tr class="${rowCls}" data-book-id="${escapeHtml(b.id)}" tabindex="0">
           <td class="col-rank"><span class="${rankCls}">${displayRank}</span></td>
-          <td class="col-delta">${deltaHtml}</td>
-          <td class="matrix-topic-col"><span class="mini-tag">${escapeHtml(primaryTopic)}</span></td>
           <td class="matrix-book-col">
             <div class="book-title-line">
               <span class="book-title">${escapeHtml(b.title)}</span>
@@ -923,6 +1016,8 @@ function renderMatrixRankingTable(period) {
             </div>
             <div class="book-meta">${escapeHtml(b.publisher || "출판사 미상")}${gran !== "daily" ? ` · ${b.days_in_period}/${period.days_count}일` : ""}</div>
           </td>
+          <td class="col-delta">${deltaHtml}</td>
+          <td class="matrix-topic-col"><span class="mini-tag">${escapeHtml(primaryTopic)}</span></td>
           <td class="col-spark">${sparkHtml}</td>
           ${cellsHtml}
         </tr>
@@ -931,6 +1026,25 @@ function renderMatrixRankingTable(period) {
     .join("");
 
   renderPagination(totalPages);
+  scrollMatrixToSelected();
+}
+
+function scrollMatrixToSelected() {
+  const wrap = $("matrix-table-wrap");
+  const th = wrap.querySelector("th.is-selected-period");
+  if (!th) return;
+  // rank + book columns are sticky on the left edge
+  const stickyRight = [...wrap.querySelectorAll("thead th.col-rank, thead th.matrix-book-col")].reduce(
+    (sum, el) => sum + el.offsetWidth,
+    0
+  );
+  const thLeft = th.offsetLeft;
+  const thRight = thLeft + th.offsetWidth;
+  if (thRight > wrap.scrollLeft + wrap.clientWidth) {
+    wrap.scrollLeft = thRight - wrap.clientWidth + 24;
+  } else if (thLeft < wrap.scrollLeft + stickyRight) {
+    wrap.scrollLeft = Math.max(0, thLeft - stickyRight - 24);
+  }
 }
 
 function renderPagination(totalPages) {
@@ -940,20 +1054,18 @@ function renderPagination(totalPages) {
     return;
   }
   el.innerHTML = `
-    <button type="button" class="outline-btn" id="prev-page-btn" ${state.page <= 1 ? "disabled" : ""}>이전</button>
+    <button type="button" class="text-btn" id="prev-page-btn" ${state.page <= 1 ? "disabled" : ""}>이전</button>
     <span class="page-info">${state.page} / ${totalPages} 페이지</span>
-    <button type="button" class="outline-btn" id="next-page-btn" ${state.page >= totalPages ? "disabled" : ""}>다음</button>
+    <button type="button" class="text-btn" id="next-page-btn" ${state.page >= totalPages ? "disabled" : ""}>다음</button>
   `;
-  $("prev-page-btn").onclick = () => {
-    state.page = Math.max(1, state.page - 1);
+  const goTo = (page) => {
+    state.page = page;
     renderUnifiedTab();
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    const top = $("panel-unified").getBoundingClientRect().top + window.scrollY - 12;
+    window.scrollTo({ top, behavior: "smooth" });
   };
-  $("next-page-btn").onclick = () => {
-    state.page = Math.min(totalPages, state.page + 1);
-    renderUnifiedTab();
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
+  $("prev-page-btn").onclick = () => goTo(Math.max(1, state.page - 1));
+  $("next-page-btn").onclick = () => goTo(Math.min(totalPages, state.page + 1));
 }
 
 /* Tab 2: Movers & New Entries */
@@ -990,13 +1102,13 @@ function renderMoversTab() {
       ? topSales
           .map(
             (b, i) => `
-          <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}">
+          <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}" tabindex="0">
             <td class="col-rank"><strong>${i + 1}</strong></td>
             <td>
               <div class="book-title">${escapeHtml(b.title)}</div>
               <div class="book-meta">${escapeHtml(b.publisher)} · 통합 ${getBookRank(b)}위${gran !== "daily" ? ` · ${b.days_in_period}일 진입` : ""}</div>
             </td>
-            <td class="num-col" style="font-weight:700;color:var(--navy)">${fmtNum(b.yes24_sales)}</td>
+            <td class="num-col strong">${fmtNum(b.yes24_sales)}</td>
             <td class="book-meta">교보 ${b.kyobo_rank ? `${b.kyobo_rank}위` : "—"} / 알라딘 ${b.aladin_rank ? `${b.aladin_rank}위` : "—"}</td>
           </tr>`
           )
@@ -1011,7 +1123,7 @@ function renderMoversTab() {
       ? recents
           .map(
             (b) => `
-          <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}">
+          <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}" tabindex="0">
             <td class="col-rank"><strong>${getBookRank(b)}</strong></td>
             <td>
               <div class="book-title">${escapeHtml(b.title)}</div>
@@ -1051,7 +1163,7 @@ function renderMoversTab() {
     ? salesList
         .map(
           (b, i) => `
-        <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}">
+        <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}" tabindex="0">
           <td class="col-rank"><strong>${i + 1}</strong></td>
           <td>
             <div class="book-title">${escapeHtml(b.title)}</div>
@@ -1078,7 +1190,7 @@ function renderMoversTab() {
     ? rankList
         .map(
           (b, i) => `
-        <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}">
+        <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}" tabindex="0">
           <td class="col-rank"><strong>${i + 1}</strong></td>
           <td class="col-delta">${renderDeltaBadge(b.delta_rank, false)}</td>
           <td>
@@ -1103,7 +1215,7 @@ function renderMoversTab() {
     ? newList
         .map(
           (b) => `
-        <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}">
+        <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}" tabindex="0">
           <td class="col-rank"><strong>${getBookRank(b)}</strong></td>
           <td>
             <div class="book-title">${escapeHtml(b.title)}</div>
@@ -1192,8 +1304,8 @@ function renderPeriodTrendChart(series, activePeriod) {
     .map((tv) => {
       const y = yPos(tv).toFixed(1);
       return `
-        <line x1="${pad.left}" y1="${y}" x2="${width - pad.right}" y2="${y}" stroke="#e2e8f0" stroke-dasharray="${tv === 0 ? "" : "3,3"}" />
-        <text x="${pad.left - 10}" y="${Number(y) + 4}" text-anchor="end" font-size="11" fill="#64748b">${fmtNum(tv)}</text>
+        <line x1="${pad.left}" y1="${y}" x2="${width - pad.right}" y2="${y}" stroke="${tv === 0 ? COLORS.ink : COLORS.band}" stroke-dasharray="${tv === 0 ? "" : "3,3"}" />
+        <text x="${pad.left - 10}" y="${Number(y) + 4}" text-anchor="end" font-size="11" fill="${COLORS.muted}">${fmtNum(tv)}</text>
       `;
     })
     .join("");
@@ -1216,7 +1328,7 @@ function renderPeriodTrendChart(series, activePeriod) {
     const h = Math.max(2, pad.top + innerH - y);
     const isActive = pt.period === activePeriod.period;
     const isSelectable = Boolean(selectableItems[pt.period]);
-    const fill = isActive ? "#1e3a5f" : "#cbd5e1";
+    const fill = isActive ? COLORS.leaf : COLORS.band;
 
     linePts.push({ x: cx, y, val, pt });
 
@@ -1230,7 +1342,7 @@ function renderPeriodTrendChart(series, activePeriod) {
         </rect>
         ${
           count <= 12 || isActive
-            ? `<text x="${cx.toFixed(1)}" y="${Math.max(14, y - 6).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="${isActive ? "700" : "500"}" fill="${isActive ? "#1e3a5f" : "#64748b"}">${fmtNum(val)}${meta.unit}</text>`
+            ? `<text x="${cx.toFixed(1)}" y="${Math.max(14, y - 6).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="${isActive ? "700" : "500"}" fill="${isActive ? COLORS.ink : COLORS.muted}">${fmtNum(val)}${meta.unit}</text>`
             : ""
         }
       </g>
@@ -1239,18 +1351,18 @@ function renderPeriodTrendChart(series, activePeriod) {
     if (idx % labelStride === 0 || idx === count - 1) {
       const shortLabel = state.granularity === "daily" ? pt.period.slice(5) : pt.period;
       xLabelsSvg.push(
-        `<text x="${cx.toFixed(1)}" y="${height - 12}" text-anchor="middle" font-size="11" fill="${isActive ? "#0f172a" : "#64748b"}" font-weight="${isActive ? "700" : "400"}">${escapeHtml(shortLabel)}</text>`
+        `<text x="${cx.toFixed(1)}" y="${height - 12}" text-anchor="middle" font-size="11" fill="${isActive ? COLORS.ink : COLORS.muted}" font-weight="${isActive ? "700" : "400"}">${escapeHtml(shortLabel)}</text>`
       );
     }
   });
 
   const trendLineSvg =
     linePts.length >= 2
-      ? `<polyline fill="none" stroke="#0f766e" stroke-width="2" points="${linePts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}" />` +
+      ? `<polyline fill="none" stroke="${COLORS.ink}" stroke-width="1.5" points="${linePts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}" />` +
         linePts
           .map(
             (p) =>
-              `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="#0f766e" stroke="#ffffff" stroke-width="1.5"><title>${escapeHtml(p.pt.label)}: ${fmtNum(p.val)}${meta.unit}</title></circle>`
+              `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3" fill="${COLORS.ink}" stroke="${COLORS.paper}" stroke-width="1.5"><title>${escapeHtml(p.pt.label)}: ${fmtNum(p.val)}${meta.unit}</title></circle>`
           )
           .join("")
       : "";
@@ -1300,7 +1412,7 @@ function renderTopicStatsTable(topicStats) {
         <td class="share-col">${renderShareBar(t.score_share_pct, true)}</td>
         <td><span class="book-title" style="font-size:13px">${escapeHtml(t.top_book || "—")}</span></td>
         <td class="book-meta" style="margin-top:0">${escapeHtml(t.top_publisher || "—")}</td>
-        <td class="num-col" style="font-weight:600;color:var(--navy)">${t.max_yes24_sales !== null && t.max_yes24_sales !== undefined ? fmtNum(t.max_yes24_sales) : "—"}</td>
+        <td class="num-col strong">${t.max_yes24_sales !== null && t.max_yes24_sales !== undefined ? fmtNum(t.max_yes24_sales) : "—"}</td>
       </tr>`
     )
     .join("");
@@ -1334,7 +1446,7 @@ function renderPublisherStatsTable(pubStats) {
     .join("");
 
   if (pubStats.length > PUB_STATS_PREVIEW) {
-    moreWrap.innerHTML = `<button type="button" id="toggle-pub-more-btn" class="outline-btn">${
+    moreWrap.innerHTML = `<button type="button" id="toggle-pub-more-btn" class="button">${
       state.showAllPublishers
         ? `상위 ${PUB_STATS_PREVIEW}개만 보기`
         : `출판사 전체 보기 (${pubStats.length}개)`
@@ -1389,7 +1501,7 @@ function renderRawTab() {
       <th>출판사</th>
       <th>출간일</th>
       <th class="num-col">${metricHead}</th>
-      <th style="width:76px;text-align:center">링크</th>
+      <th class="col-link">링크</th>
     </tr>
   `;
 
@@ -1405,7 +1517,7 @@ function renderRawTab() {
             metric = b.sales_point !== null && b.sales_point !== undefined ? fmtNum(b.sales_point) : "—";
           }
           const link = b.url
-            ? `<a class="ext-link" style="padding:4px 8px;font-size:11.5px" href="${escapeHtml(b.url)}" target="_blank" rel="noopener noreferrer">보기 ↗</a>`
+            ? `<a class="ext-link is-small" href="${escapeHtml(b.url)}" target="_blank" rel="noopener noreferrer">보기 ↗</a>`
             : "—";
           return `
             <tr>
@@ -1417,7 +1529,7 @@ function renderRawTab() {
               <td>${escapeHtml(b.publisher || "—")}</td>
               <td style="white-space:nowrap">${escapeHtml(b.pub_date || "—")}</td>
               <td class="num-col" style="font-weight:600">${metric}</td>
-              <td style="text-align:center">${link}</td>
+              <td class="col-link">${link}</td>
             </tr>
           `;
         })
@@ -1477,7 +1589,7 @@ function renderWatchlistTab() {
           ${watched
             .map(
               (b) => `
-            <tr class="clickable-row is-watched-row" data-book-id="${escapeHtml(b.id)}">
+            <tr class="clickable-row is-watched-row" data-book-id="${escapeHtml(b.id)}" tabindex="0">
               <td class="col-rank"><span class="rank-num rank-top">${getBookRank(b)}</span></td>
               <td class="col-delta">${renderDeltaBadge(b.delta_rank, b.is_new)}</td>
               ${
@@ -1561,7 +1673,7 @@ function openBookModal(bookId) {
   const rank = getBookRank(book);
   const score = getBookScore(book);
   const badges = [];
-  badges.push(`<span class="mini-tag" style="background:var(--navy);color:#fff;border-color:var(--navy)">${escapeHtml(period ? period.label : "")} · 통합 ${rank}위 · ${Number(score).toFixed(1)}점</span>`);
+  badges.push(`<span class="mini-tag is-strong">${escapeHtml(period ? period.label : "")} · 통합 ${rank}위 · ${Number(score).toFixed(1)}점</span>`);
   if (state.granularity !== "daily" && book.days_in_period) {
     badges.push(`<span class="mini-tag">진입 ${book.days_in_period}/${period?.days_count || book.days_in_period}일 · 평균 ${book.avg_rank ?? "—"} · 최고 ${book.best_rank ? `${book.best_rank}위` : "—"}</span>`);
   }
@@ -1610,13 +1722,21 @@ function openBookModal(bookId) {
   if (linksObj.aladin) links.push(`<a class="ext-link" href="${escapeHtml(linksObj.aladin)}" target="_blank" rel="noopener noreferrer">알라딘 상품 페이지 ↗</a>`);
   $("modal-links").innerHTML = links.join("");
 
+  lastFocusBeforeModal = document.activeElement;
   $("detail-modal").hidden = false;
   document.body.style.overflow = "hidden";
+  document.querySelector("#detail-modal .modal-sheet").scrollTop = 0;
+  $("modal-close-btn").focus();
 }
+
+let lastFocusBeforeModal = null;
 
 function closeBookModal() {
   $("detail-modal").hidden = true;
   document.body.style.overflow = "";
+  if (lastFocusBeforeModal && document.contains(lastFocusBeforeModal)) {
+    lastFocusBeforeModal.focus({ preventScroll: true });
+  }
 }
 
 function renderTrendChart(trend) {
@@ -1624,10 +1744,10 @@ function renderTrendChart(trend) {
   const box = $("modal-chart");
 
   const series = [
-    { key: "ur", label: "통합순위", color: "#1e3a5f" },
-    { key: "yr", label: "YES24", color: "#0f766e" },
-    { key: "kr", label: "교보", color: "#64748b" },
-    { key: "ar", label: "알라딘", color: "#b45309" },
+    { key: "ur", label: "통합순위", color: COLORS.ink },
+    { key: "yr", label: "YES24", color: COLORS.leafDeep },
+    { key: "kr", label: "교보", color: COLORS.slate },
+    { key: "ar", label: "알라딘", color: COLORS.rust },
   ];
 
   legend.innerHTML = series
@@ -1669,8 +1789,8 @@ function renderTrendChart(trend) {
     .map((rk) => {
       const y = yPos(rk).toFixed(1);
       return `
-        <line x1="${pad.left}" y1="${y}" x2="${width - pad.right}" y2="${y}" stroke="#e2e8f0" stroke-dasharray="3,3" />
-        <text x="${pad.left - 8}" y="${Number(y) + 4}" text-anchor="end" font-size="11" fill="#64748b">${rk}위</text>
+        <line x1="${pad.left}" y1="${y}" x2="${width - pad.right}" y2="${y}" stroke="${COLORS.band}" stroke-dasharray="3,3" />
+        <text x="${pad.left - 8}" y="${Number(y) + 4}" text-anchor="end" font-size="11" fill="${COLORS.muted}">${rk}위</text>
       `;
     })
     .join("");
@@ -1699,9 +1819,9 @@ function renderTrendChart(trend) {
   const lastDate = trend[trend.length - 1].d;
   const xLabels =
     trend.length === 1
-      ? `<text x="${xPos(0)}" y="${height - 6}" text-anchor="middle" font-size="11" fill="#64748b">${escapeHtml(firstDate)} (1일 차 기준)</text>`
-      : `<text x="${pad.left}" y="${height - 6}" text-anchor="start" font-size="11" fill="#64748b">${escapeHtml(firstDate)}</text>
-         <text x="${width - pad.right}" y="${height - 6}" text-anchor="end" font-size="11" fill="#64748b">${escapeHtml(lastDate)}</text>`;
+      ? `<text x="${xPos(0)}" y="${height - 6}" text-anchor="middle" font-size="11" fill="${COLORS.muted}">${escapeHtml(firstDate)} (1일 차 기준)</text>`
+      : `<text x="${pad.left}" y="${height - 6}" text-anchor="start" font-size="11" fill="${COLORS.muted}">${escapeHtml(firstDate)}</text>
+         <text x="${width - pad.right}" y="${height - 6}" text-anchor="end" font-size="11" fill="${COLORS.muted}">${escapeHtml(lastDate)}</text>`;
 
   box.innerHTML = `
     <svg viewBox="0 0 ${width} ${height}" width="100%" height="180" role="img" aria-label="일자별 순위 추이 차트">
@@ -1920,10 +2040,10 @@ function bindEvents() {
     });
   });
 
-  document.querySelectorAll(".seg-btn").forEach((btn) => {
+  document.querySelectorAll(".store-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.rawStore = btn.dataset.store;
-      document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("is-active", b === btn));
+      document.querySelectorAll(".store-seg-btn").forEach((b) => b.classList.toggle("is-active", b === btn));
       renderRawTab();
     });
   });
@@ -1933,6 +2053,19 @@ function bindEvents() {
     const row = e.target.closest("tr[data-book-id]");
     if (!row || e.target.closest("a")) return;
     openBookModal(row.dataset.bookId);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    const row = e.target.closest && e.target.closest("tr[data-book-id]");
+    if (row) openBookModal(row.dataset.bookId);
+  });
+
+  let resizeTimer = null;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (!$("matrix-table-wrap").hidden) scrollMatrixToSelected();
+    }, 150);
   });
 
   $("modal-close-btn").addEventListener("click", closeBookModal);
@@ -1948,10 +2081,12 @@ function bindEvents() {
 
 async function bootstrap() {
   bindEvents();
-  const savedPw = sessionStorage.getItem(SESSION_KEY);
+  const savedPw = storageGet(SESSION_KEY);
   if (savedPw) {
+    showView("loading");
     await tryUnlock(savedPw, { silentFail: true });
   } else {
+    showView("gate");
     $("password-input").focus();
   }
 }

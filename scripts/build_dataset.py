@@ -19,6 +19,9 @@ MAX_MONTHLY_PERIODS_IN_LATEST = 24
 HISTORICAL_PERIOD_RANKING_LIMIT = 200
 ARCHIVED_ROLLUP_RANKING_LIMIT = 50
 TOP_LIMIT = 200
+# "급상승 1위" highlight only considers books inside this unified rank, so a jump
+# from 340위 to 292위 does not outrank real movers near the top of the chart.
+HIGHLIGHT_MAX_RANK = 100
 
 TOPIC_RULES: list[tuple[str, re.Pattern[str]]] = [
     (
@@ -727,8 +730,9 @@ def _build_period_aggregation(
     top_topic_share = topic_stats[0]["score_share_pct"] if topic_stats else None
 
     top_highlight = None
-    if has_prev and rising:
-        tr = rising[0]
+    highlight_mover = next((r for r in rising if r["rank"] <= HIGHLIGHT_MAX_RANK), None) if has_prev else None
+    if highlight_mover:
+        tr = highlight_mover
         top_highlight = {
             "title": tr["title"],
             "publisher": tr["publisher"],
@@ -1337,16 +1341,25 @@ def build_datasets(
     two_plus_count = sum(1 for r in rows if r["store_count"] >= 2)
 
     top_mover_summary = None
-    if has_prev_day and rising_ids:
-        top_r = next((r for r in rows if r["id"] == rising_ids[0]), None)
-        if top_r:
-            top_mover_summary = {
-                "title": top_r["title"],
-                "publisher": top_r["publisher"],
-                "unified_rank": top_r["unified_rank"],
-                "delta_rank": top_r["delta_rank"],
-                "yes24_sales_delta": top_r["yes24_sales_delta"],
-            }
+    rows_by_id = {r["id"]: r for r in rows}
+    top_mover = None
+    if has_prev_day:
+        top_mover = next(
+            (
+                rows_by_id[bid]
+                for bid in rising_ids
+                if bid in rows_by_id and rows_by_id[bid]["unified_rank"] <= HIGHLIGHT_MAX_RANK
+            ),
+            None,
+        )
+    if top_mover:
+        top_mover_summary = {
+            "title": top_mover["title"],
+            "publisher": top_mover["publisher"],
+            "unified_rank": top_mover["unified_rank"],
+            "delta_rank": top_mover["delta_rank"],
+            "yes24_sales_delta": top_mover["yes24_sales_delta"],
+        }
     elif rows:
         top_r = rows[0]
         top_mover_summary = {
@@ -1411,6 +1424,54 @@ def build_datasets(
     return latest_payload, updated_history
 
 
+CATALOG_FIELDS = ("isbn", "title", "subtitle", "author", "publisher", "pub_date", "topics", "links")
+PERIOD_LIST_FIELDS = ("rising", "rising_sales", "rising_rank", "new_entries")
+
+
+def compact_latest_payload(latest_payload: dict[str, Any]) -> dict[str, Any]:
+    """Deduplicate per-book static metadata across all period snapshots for transport.
+
+    Every daily/weekly/monthly period repeats the same title/subtitle/author/links for
+    each ranked book, which made the bundle grow ~200KB per retained period. Static
+    fields move to a shared ``catalog`` keyed by book id, and the rising/new lists
+    reference ranking rows by id when the row is present in the same period.
+    The dashboard re-hydrates this shape right after decryption (see ``hydratePayload``).
+    """
+    periods = latest_payload.get("periods")
+    if not isinstance(periods, dict):
+        return latest_payload
+
+    catalog: dict[str, dict[str, Any]] = {}
+
+    def strip(item: dict[str, Any]) -> dict[str, Any]:
+        bid = item.get("id")
+        if not bid:
+            return item
+        if bid not in catalog:
+            catalog[bid] = {k: item[k] for k in CATALOG_FIELDS if k in item}
+        return {k: v for k, v in item.items() if k not in CATALOG_FIELDS}
+
+    compact_periods: dict[str, Any] = {}
+    for gran, bucket in periods.items():
+        items_out: dict[str, Any] = {}
+        for p_key, p_obj in (bucket.get("items") or {}).items():
+            p_new = dict(p_obj)
+            rankings = p_obj.get("rankings") or []
+            ranking_ids = {r.get("id") for r in rankings}
+            p_new["rankings"] = [strip(r) for r in rankings]
+            for list_key in PERIOD_LIST_FIELDS:
+                if list_key not in p_obj:
+                    continue
+                p_new[list_key] = [
+                    r["id"] if r.get("id") in ranking_ids else strip(r)
+                    for r in (p_obj.get(list_key) or [])
+                ]
+            items_out[p_key] = p_new
+        compact_periods[gran] = {**bucket, "items": items_out}
+
+    return {**latest_payload, "periods": compact_periods, "catalog": catalog, "compact": 1}
+
+
 def save_encrypted_outputs(
     latest_payload: dict[str, Any],
     history_payload: dict[str, Any],
@@ -1421,7 +1482,7 @@ def save_encrypted_outputs(
     out_dir = Path(data_dir)
     latest_path = out_dir / "latest.enc.json"
     history_path = out_dir / "history.enc.json"
-    write_encrypted_json(latest_path, latest_payload, password)
+    write_encrypted_json(latest_path, compact_latest_payload(latest_payload), password)
     write_encrypted_json(history_path, history_payload, password)
     return latest_path, history_path
 

@@ -47,7 +47,13 @@ async function main() {
     aesKey,
     ct
   );
-  process.stdout.write(Buffer.from(plainBuf).toString("utf8"));
+  let bytes = plainBuf;
+  if (envelope.z === "gzip") {
+    // Same path as docs/app.js: Blob -> DecompressionStream("gzip")
+    const stream = new Blob([plainBuf]).stream().pipeThrough(new DecompressionStream("gzip"));
+    bytes = await new Response(stream).arrayBuffer();
+  }
+  process.stdout.write(Buffer.from(bytes).toString("utf8"));
 }
 
 main().catch((err) => {
