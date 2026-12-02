@@ -968,6 +968,17 @@ select {
   gap: 18px;
 }
 
+.movers-block-wide {
+  grid-column: 1 / -1;
+}
+
+.delta-pct {
+  display: block;
+  font-size: 11px;
+  color: var(--up);
+  font-weight: 600;
+}
+
 .compact-table tbody td {
   padding: 9px 10px;
 }

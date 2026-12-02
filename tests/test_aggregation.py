@@ -448,6 +448,33 @@ class TestAggregation(unittest.TestCase):
         # Rising list in W50 includes Teacher AI
         self.assertIn("바쁜 교사를 위한 AI 수업", [b["title"] for b in w50["rising"]])
 
+        # 판매지수 급상승 / 순위 급상승 split lists
+        rs = w50["rising_sales"]
+        rr = w50["rising_rank"]
+        self.assertIn("바쁜 교사를 위한 AI 수업", [b["title"] for b in rs])
+        self.assertIn("바쁜 교사를 위한 AI 수업", [b["title"] for b in rr])
+        for b in rs:
+            self.assertFalse(b["is_new"])
+            self.assertGreater(b["yes24_sales_delta"], 0)
+        self.assertEqual(
+            [b["yes24_sales_delta"] for b in rs],
+            sorted((b["yes24_sales_delta"] for b in rs), reverse=True),
+        )
+        for b in rr:
+            self.assertFalse(b["is_new"])
+            self.assertGreater(b["delta_rank"], 0)
+        self.assertEqual(
+            [b["delta_rank"] for b in rr],
+            sorted((b["delta_rank"] for b in rr), reverse=True),
+        )
+        teacher_rs = next(b for b in rs if "교사" in b["title"])
+        self.assertEqual(teacher_rs["yes24_sales_delta_pct"], round(22000 / 30000 * 100, 1))
+        # First period has no prev -> empty split lists
+        first_week = periods["weekly"]["items"][periods["weekly"]["order"][0]]
+        self.assertFalse(first_week["has_prev"])
+        self.assertEqual(first_week["rising_sales"], [])
+        self.assertEqual(first_week["rising_rank"], [])
+
         # Monthly checks (2026-11 has 3 days: 11/24, 11/26, 11/30; 2026-12 has 3 days: 12/01, 12/07, 12/08)
         self.assertEqual(periods["monthly"]["order"], ["2026-11", "2026-12"])
         nov = periods["monthly"]["items"]["2026-11"]

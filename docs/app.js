@@ -967,6 +967,7 @@ function renderMoversTab() {
   const banner = $("day1-banner");
 
   if (!period.has_prev) {
+    $("movers-new-block").hidden = true;
     const unitHint =
       gran === "daily"
         ? "전일 비교 데이터는 2일 차 수집부터 자동으로 누적됩니다."
@@ -1026,34 +1027,79 @@ function renderMoversTab() {
   }
 
   banner.hidden = true;
-  $("movers-left-title").textContent = `${prevPrefix} 대비 급상승 도서`;
-  $("movers-left-desc").textContent = `${period.prev_label} 대비 통합 순위 또는 판매지수가 크게 오른 도서`;
-  $("movers-left-thead").innerHTML = `<tr><th class="col-rank">통합</th><th class="col-delta">변동</th><th>도서명 · 출판사</th><th class="num-col">판매지수 증감</th></tr>`;
+  const daysNote = (b) => (gran !== "daily" ? ` · ${b.days_in_period}/${period.days_count}일` : "");
+  const LIMIT = 30;
 
-  const risingList = filterBooks(period.rising || []);
-  $("movers-left-tbody").innerHTML = risingList.length
-    ? risingList
+  // 이전 아카이브처럼 rising_sales/rising_rank가 없는 기간은 rankings에서 직접 계산
+  const salesSource =
+    period.rising_sales ||
+    (period.rankings || [])
+      .filter((b) => !b.is_new && b.yes24_sales_delta > 0)
+      .sort((a, b) => b.yes24_sales_delta - a.yes24_sales_delta || a.rank - b.rank);
+  const rankSource =
+    period.rising_rank ||
+    (period.rankings || [])
+      .filter((b) => !b.is_new && b.delta_rank > 0)
+      .sort((a, b) => b.delta_rank - a.delta_rank || (b.yes24_sales_delta || 0) - (a.yes24_sales_delta || 0) || a.rank - b.rank);
+
+  // 왼쪽: 판매지수 급상승
+  $("movers-left-title").textContent = "판매지수 급상승";
+  $("movers-left-desc").textContent = `${period.prev_label} 대비 YES24 판매지수 증가폭이 큰 순`;
+  $("movers-left-thead").innerHTML = `<tr><th class="col-rank">#</th><th>도서명 · 출판사</th><th class="num-col">YES24 판매지수</th><th class="num-col">증감 (증가율)</th><th class="num-col">알라딘 SP 증감</th></tr>`;
+  const salesList = filterBooks(salesSource).slice(0, LIMIT);
+  $("movers-left-tbody").innerHTML = salesList.length
+    ? salesList
         .map(
-          (b) => `
+          (b, i) => `
         <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}">
-          <td class="col-rank"><strong>${getBookRank(b)}</strong></td>
-          <td class="col-delta">${renderDeltaBadge(b.delta_rank, false)}</td>
+          <td class="col-rank"><strong>${i + 1}</strong></td>
           <td>
             <div class="book-title">${escapeHtml(b.title)}</div>
-            <div class="book-meta">${escapeHtml(b.publisher)}${gran !== "daily" ? ` · ${b.days_in_period}/${period.days_count}일` : ""}</div>
+            <div class="book-meta">${escapeHtml(b.publisher)} · 통합 ${getBookRank(b)}위${daysNote(b)}</div>
           </td>
-          <td class="num-col">${b.yes24_sales_delta !== null && b.yes24_sales_delta !== undefined ? renderInlineDelta(b.yes24_sales_delta) : "—"}</td>
+          <td class="num-col">${fmtNum(b.yes24_sales)}</td>
+          <td class="num-col">${renderInlineDelta(b.yes24_sales_delta)}${
+            b.yes24_sales_delta_pct !== null && b.yes24_sales_delta_pct !== undefined
+              ? `<span class="delta-pct">+${b.yes24_sales_delta_pct}%</span>`
+              : ""
+          }</td>
+          <td class="num-col">${b.aladin_sales_delta ? renderInlineDelta(b.aladin_sales_delta) : "—"}</td>
         </tr>`
         )
         .join("")
-    : `<tr><td colspan="4" class="cell-empty">${prevPrefix} 대비 급상승 도서가 없습니다.</td></tr>`;
+    : `<tr><td colspan="5" class="cell-empty">${prevPrefix} 대비 판매지수가 오른 도서가 없습니다.</td></tr>`;
 
-  $("movers-right-title").textContent = "신규 진입 도서 (NEW)";
-  $("movers-right-desc").textContent = `${period.prev_label}에 없었다가 ${period.label}에 새로 진입한 도서`;
-  $("movers-right-thead").innerHTML = `<tr><th class="col-rank">통합</th><th>도서명 · 출판사</th><th>YES24 / 교보 / 알라딘</th></tr>`;
+  // 오른쪽: 순위 급상승
+  $("movers-right-title").textContent = "순위 급상승";
+  $("movers-right-desc").textContent = `${period.prev_label} 대비 3사 통합 순위 상승폭이 큰 순`;
+  $("movers-right-thead").innerHTML = `<tr><th class="col-rank">#</th><th class="col-delta">통합 변동</th><th>도서명 · 출판사</th><th class="num-col">이전 → 현재</th><th>YES24 / 교보 / 알라딘</th></tr>`;
+  const rankList = filterBooks(rankSource).slice(0, LIMIT);
+  $("movers-right-tbody").innerHTML = rankList.length
+    ? rankList
+        .map(
+          (b, i) => `
+        <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}">
+          <td class="col-rank"><strong>${i + 1}</strong></td>
+          <td class="col-delta">${renderDeltaBadge(b.delta_rank, false)}</td>
+          <td>
+            <div class="book-title">${escapeHtml(b.title)}</div>
+            <div class="book-meta">${escapeHtml(b.publisher)}${daysNote(b)}</div>
+          </td>
+          <td class="num-col" style="white-space:nowrap">${b.prev_rank ?? "—"} → <strong>${getBookRank(b)}</strong></td>
+          <td class="book-meta" style="white-space:nowrap">${renderDeltaBadge(b.yes24_delta, false)} ${renderDeltaBadge(b.kyobo_delta, false)} ${renderDeltaBadge(b.aladin_delta, false)}</td>
+        </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="5" class="cell-empty">${prevPrefix} 대비 순위가 오른 도서가 없습니다.</td></tr>`;
+
+  // 아래: 신규 진입
+  $("movers-new-block").hidden = false;
+  $("movers-new-title").textContent = "신규 진입 도서 (NEW)";
+  $("movers-new-desc").textContent = `${period.prev_label}에 없었다가 ${period.label}에 새로 진입한 도서`;
+  $("movers-new-thead").innerHTML = `<tr><th class="col-rank">통합</th><th>도서명 · 출판사</th><th>YES24 / 교보 / 알라딘</th></tr>`;
 
   const newList = filterBooks(period.new_entries || []);
-  $("movers-right-tbody").innerHTML = newList.length
+  $("movers-new-tbody").innerHTML = newList.length
     ? newList
         .map(
           (b) => `
@@ -1490,6 +1536,8 @@ function findBookForModal(bookId) {
     const found =
       (period.rankings || []).find((b) => b.id === bookId) ||
       (period.rising || []).find((b) => b.id === bookId) ||
+      (period.rising_sales || []).find((b) => b.id === bookId) ||
+      (period.rising_rank || []).find((b) => b.id === bookId) ||
       (period.new_entries || []).find((b) => b.id === bookId);
     if (found) return found;
   }

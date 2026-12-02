@@ -645,6 +645,14 @@ def _build_period_aggregation(
             item["aladin_delta"] = None
             item["aladin_sales_delta"] = ap_span
 
+        # 판매지수 증가율(%) — 직전 기간 값(또는 기간 시작값) 대비
+        prev_sales = None
+        if item.get("yes24_sales_delta") is not None and item.get("yes24_sales") is not None:
+            prev_sales = item["yes24_sales"] - item["yes24_sales_delta"]
+        item["yes24_sales_delta_pct"] = (
+            round(item["yes24_sales_delta"] / prev_sales * 100, 1) if prev_sales and prev_sales > 0 else None
+        )
+
         all_rankings.append(item)
 
     # Strip internal _tk on public copy while keeping a lookup copy for next period
@@ -675,6 +683,37 @@ def _build_period_aggregation(
         )
         rising = rising_candidates[:50]
         new_entries = [r for r in public_all if r["is_new"]][:50]
+
+        # 판매지수 급상승: YES24 판매지수 증가폭 순 (동률 시 증가율, 통합 순위)
+        rising_sales = [
+            r
+            for r in public_all
+            if not r["is_new"] and r["yes24_sales_delta"] is not None and r["yes24_sales_delta"] > 0
+        ]
+        rising_sales.sort(
+            key=lambda r: (
+                -r["yes24_sales_delta"],
+                -(r.get("yes24_sales_delta_pct") or 0),
+                r["rank"],
+            )
+        )
+        rising_sales = rising_sales[:50]
+
+        # 순위 급상승: 3사 통합 순위 상승폭 순 (동률 시 판매지수 증가폭, 통합 순위)
+        rising_rank = [
+            r for r in public_all if not r["is_new"] and r["delta_rank"] is not None and r["delta_rank"] > 0
+        ]
+        rising_rank.sort(
+            key=lambda r: (
+                -r["delta_rank"],
+                -(r["yes24_sales_delta"] or 0),
+                r["rank"],
+            )
+        )
+        rising_rank = rising_rank[:50]
+    else:
+        rising_sales = []
+        rising_rank = []
 
     topic_stats = _compute_topic_stats(public_all)
     publisher_stats = _compute_publisher_stats(public_all, limit=50)
@@ -744,6 +783,8 @@ def _build_period_aggregation(
         "kpi": kpi,
         "rankings": _trim_rankings(public_all, ranking_limit),
         "rising": rising,
+        "rising_sales": rising_sales,
+        "rising_rank": rising_rank,
         "new_entries": new_entries,
         "topic_stats": topic_stats,
         "publisher_stats": publisher_stats,
@@ -756,6 +797,8 @@ def _compact_for_archive(period_obj: dict[str, Any], series_point: dict[str, Any
     compact = dict(period_obj)
     compact["rankings"] = _trim_rankings(period_obj.get("rankings") or [], ARCHIVED_ROLLUP_RANKING_LIMIT)
     compact["rising"] = list((period_obj.get("rising") or [])[:20])
+    compact["rising_sales"] = list((period_obj.get("rising_sales") or [])[:20])
+    compact["rising_rank"] = list((period_obj.get("rising_rank") or [])[:20])
     compact["new_entries"] = list((period_obj.get("new_entries") or [])[:20])
     return {
         "series_point": dict(series_point),
