@@ -25,8 +25,8 @@ const METRIC_META = {
 
 const MATRIX_RANK_METRICS = [
   { key: "rank", label: "3사 통합 순위" },
-  { key: "yes24_rank", label: "YES24 순위" },
   { key: "kyobo_rank", label: "교보문고 순위" },
+  { key: "yes24_rank", label: "YES24 순위" },
   { key: "aladin_rank", label: "알라딘 순위" },
 ];
 
@@ -47,7 +47,7 @@ const state = {
   statsMetric: "avg_yes24_sales",
   showAllPublishers: false,
   activeTab: "unified",
-  rawStore: "yes24",
+  rawStore: "kyobo",
   search: "",
   publisher: "",
   overlap: "all",
@@ -404,7 +404,7 @@ function initDashboard() {
 
 function renderStoreBadges(status) {
   const labels = { yes24: "YES24", kyobo: "교보", aladin: "알라딘" };
-  const html = ["yes24", "kyobo", "aladin"]
+  const html = ["kyobo", "yes24", "aladin"]
     .map((key) => {
       const st = status[key] || { ok: false, count: 0 };
       const cls = st.ok ? "store-badge" : "store-badge is-err";
@@ -839,8 +839,8 @@ function renderStandardRankingTable(period) {
             <div class="book-tags">${tagsHtml}</div>
           </td>
           <td class="col-spark">${sparkHtml}</td>
-          <td class="col-store">${yCell}</td>
           <td class="col-store">${kCell}</td>
+          <td class="col-store">${yCell}</td>
           <td class="col-store">${aCell}</td>
           <td class="col-score">
             <div class="score-wrap">
@@ -1091,7 +1091,7 @@ function renderMoversTab() {
 
     $("movers-left-title").textContent = "YES24 판매지수 상위 TOP 30";
     $("movers-left-desc").textContent = `${period.label} 기준 시장 수요가 가장 높은 IT 도서`;
-    $("movers-left-thead").innerHTML = `<tr><th class="col-rank">순위</th><th>도서명 · 출판사</th><th class="num-col">YES24 판매지수</th><th>교보/알라딘</th></tr>`;
+    $("movers-left-thead").innerHTML = `<tr><th class="col-rank">순위</th><th>도서명 · 출판사</th><th class="num-col">YES24 판매지수</th><th>교보 / 알라딘</th></tr>`;
 
     const topSales = [...allFiltered]
       .filter((b) => b.yes24_sales !== null && b.yes24_sales !== undefined)
@@ -1184,7 +1184,7 @@ function renderMoversTab() {
   // 오른쪽: 순위 급상승
   $("movers-right-title").textContent = "순위 급상승";
   $("movers-right-desc").textContent = `${period.prev_label} 대비 3사 통합 순위 상승폭이 큰 순`;
-  $("movers-right-thead").innerHTML = `<tr><th class="col-rank">#</th><th class="col-delta">통합 변동</th><th>도서명 · 출판사</th><th class="num-col">이전 → 현재</th><th>YES24 / 교보 / 알라딘</th></tr>`;
+  $("movers-right-thead").innerHTML = `<tr><th class="col-rank">#</th><th class="col-delta">통합 변동</th><th>도서명 · 출판사</th><th class="num-col">이전 → 현재</th><th>교보 / YES24 / 알라딘</th></tr>`;
   const rankList = filterBooks(rankSource).slice(0, LIMIT);
   $("movers-right-tbody").innerHTML = rankList.length
     ? rankList
@@ -1198,7 +1198,7 @@ function renderMoversTab() {
             <div class="book-meta">${escapeHtml(b.publisher)}${daysNote(b)}</div>
           </td>
           <td class="num-col" style="white-space:nowrap">${b.prev_rank ?? "—"} → <strong>${getBookRank(b)}</strong></td>
-          <td class="book-meta" style="white-space:nowrap">${renderDeltaBadge(b.yes24_delta, false)} ${renderDeltaBadge(b.kyobo_delta, false)} ${renderDeltaBadge(b.aladin_delta, false)}</td>
+          <td class="book-meta" style="white-space:nowrap">${renderDeltaBadge(b.kyobo_delta, false)} ${renderDeltaBadge(b.yes24_delta, false)} ${renderDeltaBadge(b.aladin_delta, false)}</td>
         </tr>`
         )
         .join("")
@@ -1208,7 +1208,7 @@ function renderMoversTab() {
   $("movers-new-block").hidden = false;
   $("movers-new-title").textContent = "신규 진입 도서 (NEW)";
   $("movers-new-desc").textContent = `${period.prev_label}에 없었다가 ${period.label}에 새로 진입한 도서`;
-  $("movers-new-thead").innerHTML = `<tr><th class="col-rank">통합</th><th>도서명 · 출판사</th><th>YES24 / 교보 / 알라딘</th></tr>`;
+  $("movers-new-thead").innerHTML = `<tr><th class="col-rank">통합</th><th>도서명 · 출판사</th><th>교보 / YES24 / 알라딘</th></tr>`;
 
   const newList = filterBooks(period.new_entries || []);
   $("movers-new-tbody").innerHTML = newList.length
@@ -1221,7 +1221,7 @@ function renderMoversTab() {
             <div class="book-title">${escapeHtml(b.title)}</div>
             <div class="book-meta">${escapeHtml(b.author)} · ${escapeHtml(b.publisher)}</div>
           </td>
-          <td class="book-meta">${b.yes24_rank || "—"} / ${b.kyobo_rank || "—"} / ${b.aladin_rank || "—"}</td>
+          <td class="book-meta">${b.kyobo_rank || "—"} / ${b.yes24_rank || "—"} / ${b.aladin_rank || "—"}</td>
         </tr>`
         )
         .join("")
@@ -1579,8 +1579,8 @@ function renderWatchlistTab() {
             <th class="col-delta">변동</th>
             ${isMultiDay ? `<th class="col-period-days">진입일수<span class="th-sub">평균 · 최고순위</span></th>` : ""}
             <th>도서 정보 · 매칭 사유</th>
-            <th class="col-store">YES24</th>
             <th class="col-store">교보문고</th>
+            <th class="col-store">YES24</th>
             <th class="col-store">알라딘</th>
             <th class="col-score">통합점수</th>
           </tr>
@@ -1604,8 +1604,8 @@ function renderWatchlistTab() {
                 </div>
                 <div class="book-meta">${escapeHtml(b.author)} · ${escapeHtml(b.publisher)} · ${escapeHtml(b.pub_date || "")}</div>
               </td>
-              <td class="col-store">${b.yes24_rank ? `${b.yes24_rank}위 (${fmtNum(b.yes24_sales)})` : "—"}</td>
               <td class="col-store">${b.kyobo_rank ? `${b.kyobo_rank}위` : "—"}</td>
+              <td class="col-store">${b.yes24_rank ? `${b.yes24_rank}위 (${fmtNum(b.yes24_sales)})` : "—"}</td>
               <td class="col-store">${b.aladin_rank ? `${b.aladin_rank}위 (${fmtNum(b.aladin_sales_point)})` : "—"}</td>
               <td class="col-score"><strong>${Number(getBookScore(b)).toFixed(1)}</strong></td>
             </tr>`
@@ -1697,14 +1697,14 @@ function openBookModal(bookId) {
 
   $("modal-stores").innerHTML = `
     <div class="modal-store-box">
-      <div class="modal-store-name">YES24 (IT모바일)</div>
-      <div class="modal-store-rank">${book.yes24_rank ? `${book.yes24_rank}위` : "순위권 외"} ${renderInlineDelta(book.yes24_delta)}</div>
-      <div class="modal-store-extra">판매지수 ${book.yes24_sales !== null && book.yes24_sales !== undefined ? fmtNum(book.yes24_sales) : "—"} ${renderInlineDelta(book.yes24_sales_delta)}</div>
-    </div>
-    <div class="modal-store-box">
       <div class="modal-store-name">교보문고 (컴퓨터/IT)</div>
       <div class="modal-store-rank">${book.kyobo_rank ? `${book.kyobo_rank}위` : "순위권 외"} ${renderInlineDelta(book.kyobo_delta)}</div>
       <div class="modal-store-extra">${book.kyobo_rating ? `평점 ★ ${book.kyobo_rating} (${fmtNum(book.kyobo_reviews)}건)` : "평점 정보 없음"}</div>
+    </div>
+    <div class="modal-store-box">
+      <div class="modal-store-name">YES24 (IT모바일)</div>
+      <div class="modal-store-rank">${book.yes24_rank ? `${book.yes24_rank}위` : "순위권 외"} ${renderInlineDelta(book.yes24_delta)}</div>
+      <div class="modal-store-extra">판매지수 ${book.yes24_sales !== null && book.yes24_sales !== undefined ? fmtNum(book.yes24_sales) : "—"} ${renderInlineDelta(book.yes24_sales_delta)}</div>
     </div>
     <div class="modal-store-box">
       <div class="modal-store-name">알라딘 (컴퓨터/모바일)</div>
@@ -1717,8 +1717,8 @@ function openBookModal(bookId) {
 
   const linksObj = getBookLinks(book);
   const links = [];
-  if (linksObj.yes24) links.push(`<a class="ext-link" href="${escapeHtml(linksObj.yes24)}" target="_blank" rel="noopener noreferrer">YES24 상품 페이지 ↗</a>`);
   if (linksObj.kyobo) links.push(`<a class="ext-link" href="${escapeHtml(linksObj.kyobo)}" target="_blank" rel="noopener noreferrer">교보문고 상품 페이지 ↗</a>`);
+  if (linksObj.yes24) links.push(`<a class="ext-link" href="${escapeHtml(linksObj.yes24)}" target="_blank" rel="noopener noreferrer">YES24 상품 페이지 ↗</a>`);
   if (linksObj.aladin) links.push(`<a class="ext-link" href="${escapeHtml(linksObj.aladin)}" target="_blank" rel="noopener noreferrer">알라딘 상품 페이지 ↗</a>`);
   $("modal-links").innerHTML = links.join("");
 
@@ -1745,8 +1745,8 @@ function renderTrendChart(trend) {
 
   const series = [
     { key: "ur", label: "통합순위", color: COLORS.ink },
-    { key: "yr", label: "YES24", color: COLORS.leafDeep },
     { key: "kr", label: "교보", color: COLORS.slate },
+    { key: "yr", label: "YES24", color: COLORS.leafDeep },
     { key: "ar", label: "알라딘", color: COLORS.rust },
   ];
 

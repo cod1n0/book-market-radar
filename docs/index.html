@@ -12,7 +12,7 @@
     href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261202-4" />
+  <link rel="stylesheet" href="./styles.css?v=20261202-5" />
 </head>
 <body>
   <!-- Loading (shown while restoring a saved session) -->
@@ -25,7 +25,7 @@
   <main id="gate-view" class="gate page" aria-labelledby="gate-title">
     <section class="gate-hero">
       <h1 id="gate-title" class="gate-title">
-        <span>YES24 · 교보문고 · 알라딘</span>
+        <span>교보문고 · YES24 · 알라딘</span>
         <span>컴퓨터/IT 베스트셀러를</span>
         <span>매일 한곳에서 봅니다</span>
       </h1>
@@ -182,8 +182,8 @@
                 <th class="col-period-days sortable" id="th-period-days" data-sort="days_in_period" hidden>진입일수<span class="th-sub">평균 · 최고</span></th>
                 <th class="col-book sortable" data-sort="title">도서</th>
                 <th class="col-spark">추이</th>
-                <th class="col-store sortable" data-sort="yes24_rank">YES24<span class="th-sub">순위 · 판매지수</span></th>
                 <th class="col-store sortable" data-sort="kyobo_rank">교보문고<span class="th-sub">순위 · 평점</span></th>
+                <th class="col-store sortable" data-sort="yes24_rank">YES24<span class="th-sub">순위 · 판매지수</span></th>
                 <th class="col-store sortable" data-sort="aladin_rank">알라딘<span class="th-sub">순위 · 세일즈포인트</span></th>
                 <th class="col-score sortable" data-sort="score">점수</th>
               </tr>
@@ -335,8 +335,8 @@
         <div id="raw-period-note" class="notice" hidden></div>
         <div class="panel-head">
           <div class="seg" role="group" aria-label="서점 선택">
-            <button type="button" class="seg-btn store-seg-btn is-active" data-store="yes24">YES24</button>
-            <button type="button" class="seg-btn store-seg-btn" data-store="kyobo">교보문고</button>
+            <button type="button" class="seg-btn store-seg-btn is-active" data-store="kyobo">교보문고</button>
+            <button type="button" class="seg-btn store-seg-btn" data-store="yes24">YES24</button>
             <button type="button" class="seg-btn store-seg-btn" data-store="aladin">알라딘</button>
           </div>
           <span id="raw-count" class="result-count"></span>
@@ -396,6 +396,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261202-4" defer></script>
+  <script src="./app.js?v=20261202-5" defer></script>
 </body>
 </html>
