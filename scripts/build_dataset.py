@@ -1,18 +1,23 @@
-"""Dataset aggregation, 3-bookstore matching, delta calculation, tagging, and encryption."""
+"""Dataset aggregation, 3-bookstore matching, delta calculation, period rollups, tagging, and encryption."""
 
 from __future__ import annotations
 
 import json
 import re
-from collections import Counter
-from datetime import datetime, timedelta, timezone
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from crypto_utils import read_encrypted_json, write_encrypted_json
 
 KST = timezone(timedelta(hours=9))
-MAX_HISTORY_DAYS = 90
+MAX_HISTORY_DAYS = 365
+MAX_DAILY_PERIODS_IN_LATEST = 60
+MAX_WEEKLY_PERIODS_IN_LATEST = 52
+MAX_MONTHLY_PERIODS_IN_LATEST = 24
+HISTORICAL_PERIOD_RANKING_LIMIT = 200
+ARCHIVED_ROLLUP_RANKING_LIMIT = 50
 TOP_LIMIT = 200
 
 TOPIC_RULES: list[tuple[str, re.Pattern[str]]] = [
@@ -177,21 +182,41 @@ def match_watchlist(book: dict[str, Any], watchlist: dict[str, Any]) -> tuple[bo
     return False, None
 
 
-def _is_recent_release(pub_date: str, today_str: str, within_days: int = 60) -> bool:
+def _is_recent_release(pub_date: str, ref_date_str: str, within_days: int = 60) -> bool:
     if not pub_date:
         return False
     try:
-        today = datetime.strptime(today_str, "%Y-%m-%d").date()
+        ref_date = datetime.strptime(ref_date_str, "%Y-%m-%d").date()
         if len(pub_date) == 10:
             d = datetime.strptime(pub_date, "%Y-%m-%d").date()
         elif len(pub_date) == 7:
             d = datetime.strptime(pub_date + "-01", "%Y-%m-%d").date()
         else:
             return False
-        delta = (today - d).days
+        delta = (ref_date - d).days
         return -14 <= delta <= within_days
     except ValueError:
         return False
+
+
+def get_iso_week_key(date_str: str) -> str:
+    d = datetime.strptime(date_str, "%Y-%m-%d").date()
+    iso = d.isocalendar()
+    return f"{iso.year}-W{iso.week:02d}"
+
+
+def get_iso_week_label(week_key: str) -> tuple[str, str, str]:
+    year_s, week_s = week_key.split("-W")
+    year = int(year_s)
+    week = int(week_s)
+    w_start = date.fromisocalendar(year, week, 1)
+    w_end = date.fromisocalendar(year, week, 7)
+    label = f"{week_key} ({w_start.strftime('%m/%d')}~{w_end.strftime('%m/%d')})"
+    return label, w_start.isoformat(), w_end.isoformat()
+
+
+def get_month_key(date_str: str) -> str:
+    return date_str[:7]
 
 
 def merge_books(stores: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -271,11 +296,688 @@ def _build_stable_id(entry: dict[str, Any]) -> str:
     return f"t:{normalize_title(entry.get('title'))}"
 
 
+def _merge_book_meta(existing: dict[str, Any] | None, incoming: dict[str, Any]) -> dict[str, Any]:
+    if not existing:
+        return dict(incoming)
+    merged = dict(existing)
+    for key in ("tk", "isbn", "title", "subtitle", "author", "publisher", "yes24_url", "kyobo_url", "aladin_url"):
+        val = incoming.get(key)
+        if val:
+            merged[key] = val
+    # Prefer fuller pub_date (YYYY-MM-DD over YYYY-MM)
+    inc_pub = incoming.get("pub_date") or ""
+    if len(inc_pub) >= len(merged.get("pub_date") or "") and inc_pub:
+        merged["pub_date"] = inc_pub
+    for num_key in ("kyobo_rating", "kyobo_reviews"):
+        if incoming.get(num_key) is not None:
+            merged[num_key] = incoming[num_key]
+    if incoming.get("tags"):
+        merged["tags"] = incoming["tags"]
+    return merged
+
+
+def _build_canonical_tk_map(
+    days: list[dict[str, Any]],
+    book_meta: dict[str, dict[str, Any]],
+) -> dict[str, str]:
+    """Map title_key -> canonical book ID (preferring isbn:* IDs over tk:* IDs)."""
+    tk_to_id: dict[str, str] = {}
+
+    def register(bid: str, tk: str | None) -> None:
+        if not tk or tk == "|":
+            return
+        cur = tk_to_id.get(tk)
+        if cur is None:
+            tk_to_id[tk] = bid
+        elif bid.startswith("isbn:") and not cur.startswith("isbn:"):
+            tk_to_id[tk] = bid
+
+    for bid, meta in book_meta.items():
+        register(bid, meta.get("tk"))
+    for d in days:
+        for bid, rec in (d.get("books") or {}).items():
+            register(bid, rec.get("tk"))
+    return tk_to_id
+
+
+def _resolve_meta(
+    cid: str,
+    tk: str | None,
+    book_meta: dict[str, dict[str, Any]],
+    meta_by_tk: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    meta = book_meta.get(cid) or (meta_by_tk.get(tk) if tk else None)
+    if meta:
+        return meta
+    return {
+        "tk": tk or "",
+        "isbn": cid[5:] if cid.startswith("isbn:") else None,
+        "title": cid,
+        "subtitle": "",
+        "author": "",
+        "publisher": "",
+        "pub_date": "",
+        "tags": ["IT 일반"],
+        "yes24_url": None,
+        "kyobo_url": None,
+        "aladin_url": None,
+        "kyobo_rating": None,
+        "kyobo_reviews": None,
+    }
+
+
+def _compute_topic_stats(all_rankings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_topic: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for item in all_rankings:
+        topics = item.get("topics") or ["IT 일반"]
+        for t in topics:
+            by_topic[t].append(item)
+
+    total_topic_books = sum(len(items) for items in by_topic.values())
+    total_topic_score = sum(
+        sum(float(b.get("score") or 0.0) for b in items)
+        for items in by_topic.values()
+    )
+
+    stats: list[dict[str, Any]] = []
+    for topic, items in by_topic.items():
+        # items are already in rank order since all_rankings is sorted
+        book_count = len(items)
+        t_score = round(sum(float(b.get("score") or 0.0) for b in items), 1)
+        top_item = items[0]
+        top_pub = top_item.get("publisher") or ""
+        if not top_pub:
+            pub_scores: Counter[str] = Counter()
+            for b in items:
+                if b.get("publisher"):
+                    pub_scores[b["publisher"]] += float(b.get("score") or 0.0)
+            top_pub = pub_scores.most_common(1)[0][0] if pub_scores else ""
+        sales_vals = [b["yes24_sales"] for b in items if b.get("yes24_sales") is not None]
+        stats.append(
+            {
+                "topic": topic,
+                "book_count": book_count,
+                "book_share_pct": round((book_count / total_topic_books) * 100.0, 1) if total_topic_books else 0.0,
+                "total_score": t_score,
+                "score_share_pct": round((t_score / total_topic_score) * 100.0, 1) if total_topic_score else 0.0,
+                "top_book": top_item.get("title", ""),
+                "top_publisher": top_pub,
+                "max_yes24_sales": max(sales_vals) if sales_vals else None,
+            }
+        )
+
+    stats.sort(key=lambda s: (-s["total_score"], -s["book_count"], s["topic"]))
+    return stats
+
+
+def _compute_publisher_stats(all_rankings: list[dict[str, Any]], limit: int = 50) -> list[dict[str, Any]]:
+    by_pub: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for item in all_rankings:
+        pub = (item.get("publisher") or "").strip()
+        if pub:
+            by_pub[pub].append(item)
+
+    total_books = len(all_rankings)
+    total_all_score = sum(float(b.get("score") or 0.0) for b in all_rankings)
+
+    stats: list[dict[str, Any]] = []
+    for pub, items in by_pub.items():
+        book_count = len(items)
+        p_score = round(sum(float(b.get("score") or 0.0) for b in items), 1)
+        top_item = items[0]
+        stats.append(
+            {
+                "publisher": pub,
+                "book_count": book_count,
+                "book_share_pct": round((book_count / total_books) * 100.0, 1) if total_books else 0.0,
+                "total_score": p_score,
+                "score_share_pct": round((p_score / total_all_score) * 100.0, 1) if total_all_score else 0.0,
+                "top_book": top_item.get("title", ""),
+            }
+        )
+
+    stats.sort(key=lambda s: (-s["total_score"], -s["book_count"], s["publisher"]))
+    return stats[:limit]
+
+
+def _trim_rankings(
+    all_rankings: list[dict[str, Any]],
+    limit: int | None,
+) -> list[dict[str, Any]]:
+    if limit is None or len(all_rankings) <= limit:
+        return list(all_rankings)
+    head = list(all_rankings[:limit])
+    seen = {r["id"] for r in head}
+    for r in all_rankings[limit:]:
+        if r.get("is_watched") and r["id"] not in seen:
+            head.append(r)
+            seen.add(r["id"])
+    return head
+
+
+def _build_period_aggregation(
+    *,
+    period_key: str,
+    label: str,
+    granularity: str,
+    period_days: list[dict[str, Any]],
+    book_meta: dict[str, dict[str, Any]],
+    meta_by_tk: dict[str, dict[str, Any]],
+    tk_to_id: dict[str, str],
+    watchlist: dict[str, Any],
+    prev_period_all_rankings: list[dict[str, Any]] | None,
+    prev_period_key: str | None,
+    prev_period_label: str | None,
+    ranking_limit: int | None = None,
+    range_start: str | None = None,
+    range_end: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+    """Compute full period aggregation, its series point, and full rankings list (for next-period delta)."""
+    sorted_days = sorted(period_days, key=lambda d: d["date"])
+    days_count = len(sorted_days)
+    start_date = sorted_days[0]["date"]
+    end_date = sorted_days[-1]["date"]
+
+    book_obs: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+    book_tk: dict[str, str] = {}
+
+    for day in sorted_days:
+        d_str = day["date"]
+        # Guard against duplicate canonical ID within the same day
+        seen_in_day: set[str] = set()
+        for raw_bid, rec in (day.get("books") or {}).items():
+            tk = rec.get("tk") or ""
+            cid = tk_to_id.get(tk) if tk and tk in tk_to_id else raw_bid
+            if cid in seen_in_day:
+                continue
+            seen_in_day.add(cid)
+            book_obs[cid].append((d_str, rec))
+            if tk and cid not in book_tk:
+                book_tk[cid] = tk
+
+    raw_items: list[dict[str, Any]] = []
+    for cid, obs_list in book_obs.items():
+        tk = book_tk.get(cid) or (book_meta.get(cid) or {}).get("tk") or ""
+        meta = _resolve_meta(cid, tk, book_meta, meta_by_tk)
+
+        days_in_period = len(obs_list)
+        scores = [float(o["sc"]) for _, o in obs_list if o.get("sc") is not None]
+        avg_score = round(sum(scores) / len(scores), 1) if scores else 0.0
+
+        urs = [int(o["ur"]) for _, o in obs_list if o.get("ur") is not None]
+        avg_rank = round(sum(urs) / len(urs), 1) if urs else None
+        best_rank = min(urs) if urs else None
+
+        yr_vals = [int(o["yr"]) for _, o in obs_list if o.get("yr") is not None]
+        ys_vals = [int(o["ys"]) for _, o in obs_list if o.get("ys") is not None]
+        kr_vals = [int(o["kr"]) for _, o in obs_list if o.get("kr") is not None]
+        ar_vals = [int(o["ar"]) for _, o in obs_list if o.get("ar") is not None]
+        ap_vals = [int(o["ap"]) for _, o in obs_list if o.get("ap") is not None]
+
+        yes24_rank = yr_vals[-1] if yr_vals else None
+        yes24_sales = ys_vals[-1] if ys_vals else None
+        yes24_sales_max = max(ys_vals) if ys_vals else None
+        yes24_sales_span_delta = (ys_vals[-1] - ys_vals[0]) if len(ys_vals) >= 2 else None
+
+        kyobo_rank = kr_vals[-1] if kr_vals else None
+        aladin_rank = ar_vals[-1] if ar_vals else None
+        aladin_sales_point = ap_vals[-1] if ap_vals else None
+        aladin_sales_span_delta = (ap_vals[-1] - ap_vals[0]) if len(ap_vals) >= 2 else None
+
+        store_count = sum(1 for r in (yes24_rank, kyobo_rank, aladin_rank) if r is not None)
+        topics = meta.get("tags") or classify_topics(meta.get("title", ""), meta.get("subtitle", ""))
+        is_watched, watch_reason = match_watchlist(meta, watchlist)
+        recent = _is_recent_release(meta.get("pub_date", ""), end_date)
+
+        raw_items.append(
+            {
+                "id": cid,
+                "_tk": tk,
+                "isbn": meta.get("isbn"),
+                "title": meta.get("title", ""),
+                "subtitle": meta.get("subtitle", ""),
+                "author": meta.get("author", ""),
+                "publisher": meta.get("publisher", ""),
+                "pub_date": meta.get("pub_date", ""),
+                "topics": list(topics),
+                "links": {
+                    "yes24": meta.get("yes24_url"),
+                    "kyobo": meta.get("kyobo_url"),
+                    "aladin": meta.get("aladin_url"),
+                },
+                "store_count": store_count,
+                "score": avg_score,
+                "days_in_period": days_in_period,
+                "avg_rank": avg_rank,
+                "best_rank": best_rank,
+                "yes24_rank": yes24_rank,
+                "yes24_sales": yes24_sales,
+                "yes24_sales_max": yes24_sales_max,
+                "_ys_span_delta": yes24_sales_span_delta,
+                "kyobo_rank": kyobo_rank,
+                "kyobo_rating": meta.get("kyobo_rating"),
+                "kyobo_reviews": meta.get("kyobo_reviews"),
+                "aladin_rank": aladin_rank,
+                "aladin_sales_point": aladin_sales_point,
+                "_ap_span_delta": aladin_sales_span_delta,
+                "is_watched": is_watched,
+                "watch_reason": watch_reason,
+                "is_recent_release": recent,
+            }
+        )
+
+    # Rank by period average unified score (tie-break by entry days & max sales)
+    raw_items.sort(
+        key=lambda r: (
+            -r["score"],
+            -r["days_in_period"],
+            -(r["yes24_sales_max"] or 0),
+            -r["store_count"],
+            r["best_rank"] if r["best_rank"] is not None else 999_999,
+            r["title"],
+        )
+    )
+
+    has_prev = prev_period_all_rankings is not None
+    prev_by_id: dict[str, dict[str, Any]] = {}
+    prev_by_tk: dict[str, dict[str, Any]] = {}
+    if prev_period_all_rankings:
+        for pr in prev_period_all_rankings:
+            prev_by_id[pr["id"]] = pr
+            ptk = pr.get("_tk")
+            if ptk:
+                prev_by_tk[ptk] = pr
+
+    all_rankings: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_items, start=1):
+        tk = item["_tk"]
+        ys_span = item.pop("_ys_span_delta", None)
+        ap_span = item.pop("_ap_span_delta", None)
+        item["rank"] = idx
+
+        if has_prev:
+            prev = prev_by_id.get(item["id"]) or (prev_by_tk.get(tk) if tk else None)
+            if prev is None:
+                item["prev_rank"] = None
+                item["delta_rank"] = None
+                item["is_new"] = True
+                item["yes24_delta"] = None
+                item["yes24_sales_delta"] = ys_span
+                item["kyobo_delta"] = None
+                item["aladin_delta"] = None
+                item["aladin_sales_delta"] = ap_span
+            else:
+                item["prev_rank"] = prev["rank"]
+                item["delta_rank"] = prev["rank"] - idx
+                item["is_new"] = False
+                item["yes24_delta"] = (
+                    (prev["yes24_rank"] - item["yes24_rank"])
+                    if prev.get("yes24_rank") is not None and item["yes24_rank"] is not None
+                    else None
+                )
+                item["yes24_sales_delta"] = (
+                    (item["yes24_sales"] - prev["yes24_sales"])
+                    if prev.get("yes24_sales") is not None and item["yes24_sales"] is not None
+                    else ys_span
+                )
+                item["kyobo_delta"] = (
+                    (prev["kyobo_rank"] - item["kyobo_rank"])
+                    if prev.get("kyobo_rank") is not None and item["kyobo_rank"] is not None
+                    else None
+                )
+                item["aladin_delta"] = (
+                    (prev["aladin_rank"] - item["aladin_rank"])
+                    if prev.get("aladin_rank") is not None and item["aladin_rank"] is not None
+                    else None
+                )
+                item["aladin_sales_delta"] = (
+                    (item["aladin_sales_point"] - prev["aladin_sales_point"])
+                    if prev.get("aladin_sales_point") is not None and item["aladin_sales_point"] is not None
+                    else ap_span
+                )
+        else:
+            item["prev_rank"] = None
+            item["delta_rank"] = None
+            item["is_new"] = False
+            item["yes24_delta"] = None
+            item["yes24_sales_delta"] = ys_span
+            item["kyobo_delta"] = None
+            item["aladin_delta"] = None
+            item["aladin_sales_delta"] = ap_span
+
+        all_rankings.append(item)
+
+    # Strip internal _tk on public copy while keeping a lookup copy for next period
+    public_all: list[dict[str, Any]] = []
+    for item in all_rankings:
+        clean = {k: v for k, v in item.items() if not k.startswith("_")}
+        public_all.append(clean)
+
+    # Rising & New Entries
+    rising: list[dict[str, Any]] = []
+    new_entries: list[dict[str, Any]] = []
+    if has_prev:
+        rising_candidates = [
+            r
+            for r in public_all
+            if not r["is_new"]
+            and (
+                (r["delta_rank"] is not None and r["delta_rank"] > 0)
+                or (r["yes24_sales_delta"] is not None and r["yes24_sales_delta"] > 0)
+            )
+        ]
+        rising_candidates.sort(
+            key=lambda r: (
+                -(r["delta_rank"] or 0),
+                -(r["yes24_sales_delta"] or 0),
+                r["rank"],
+            )
+        )
+        rising = rising_candidates[:50]
+        new_entries = [r for r in public_all if r["is_new"]][:50]
+
+    topic_stats = _compute_topic_stats(public_all)
+    publisher_stats = _compute_publisher_stats(public_all, limit=50)
+
+    three_store_count = sum(1 for r in public_all if r["store_count"] == 3)
+    two_plus_count = sum(1 for r in public_all if r["store_count"] >= 2)
+    yes24_sales_vals = [r["yes24_sales"] for r in public_all if r["yes24_sales"] is not None]
+    avg_yes24_sales = round(sum(yes24_sales_vals) / len(yes24_sales_vals)) if yes24_sales_vals else None
+
+    top_topic = topic_stats[0]["topic"] if topic_stats else None
+    top_topic_share = topic_stats[0]["score_share_pct"] if topic_stats else None
+
+    top_highlight = None
+    if has_prev and rising:
+        tr = rising[0]
+        top_highlight = {
+            "title": tr["title"],
+            "publisher": tr["publisher"],
+            "rank": tr["rank"],
+            "delta_rank": tr["delta_rank"],
+            "yes24_sales_delta": tr["yes24_sales_delta"],
+        }
+    elif public_all:
+        tr = public_all[0]
+        top_highlight = {
+            "title": tr["title"],
+            "publisher": tr["publisher"],
+            "rank": tr["rank"],
+            "delta_rank": None,
+            "yes24_sales_delta": None,
+        }
+
+    kpi = {
+        "total_books": len(public_all),
+        "three_store_overlap": three_store_count,
+        "two_plus_overlap": two_plus_count,
+        "new_entries_count": sum(1 for r in public_all if r["is_new"]),
+        "recent_releases_count": sum(1 for r in public_all if r["is_recent_release"]),
+        "watched_count": sum(1 for r in public_all if r["is_watched"]),
+        "avg_yes24_sales": avg_yes24_sales,
+        "top_highlight": top_highlight,
+    }
+
+    series_point = {
+        "period": period_key,
+        "label": label,
+        "days_count": days_count,
+        "total_books": len(public_all),
+        "overlap3_count": three_store_count,
+        "avg_yes24_sales": avg_yes24_sales,
+        "top_topic": top_topic,
+        "top_topic_share": top_topic_share,
+    }
+
+    period_obj = {
+        "period": period_key,
+        "label": label,
+        "granularity": granularity,
+        "days_count": days_count,
+        "start_date": start_date,
+        "end_date": end_date,
+        "range_start": range_start or start_date,
+        "range_end": range_end or end_date,
+        "has_prev": has_prev,
+        "prev_period": prev_period_key,
+        "prev_label": prev_period_label,
+        "kpi": kpi,
+        "rankings": _trim_rankings(public_all, ranking_limit),
+        "rising": rising,
+        "new_entries": new_entries,
+        "topic_stats": topic_stats,
+        "publisher_stats": publisher_stats,
+    }
+
+    return period_obj, series_point, all_rankings
+
+
+def _compact_for_archive(period_obj: dict[str, Any], series_point: dict[str, Any]) -> dict[str, Any]:
+    compact = dict(period_obj)
+    compact["rankings"] = _trim_rankings(period_obj.get("rankings") or [], ARCHIVED_ROLLUP_RANKING_LIMIT)
+    compact["rising"] = list((period_obj.get("rising") or [])[:20])
+    compact["new_entries"] = list((period_obj.get("new_entries") or [])[:20])
+    return {
+        "series_point": dict(series_point),
+        "period_summary": compact,
+    }
+
+
+def _build_all_periods(
+    all_days: list[dict[str, Any]],
+    *,
+    book_meta: dict[str, dict[str, Any]],
+    watchlist: dict[str, Any],
+    archived_rollups: dict[str, dict[str, Any]],
+    max_history_days: int = MAX_HISTORY_DAYS,
+) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Build daily/weekly/monthly period payloads, series, updated archived_rollups, and retained days."""
+    sorted_days = sorted(all_days, key=lambda d: d["date"])
+    tk_to_id = _build_canonical_tk_map(sorted_days, book_meta)
+    meta_by_tk = {m["tk"]: m for m in book_meta.values() if m.get("tk")}
+
+    # --- 1. DAILY ---
+    daily_order: list[str] = []
+    daily_items_all: dict[str, dict[str, Any]] = {}
+    daily_series: list[dict[str, Any]] = []
+    prev_daily_rankings: list[dict[str, Any]] | None = None
+    prev_daily_key: str | None = None
+
+    total_days = len(sorted_days)
+    daily_keep_start_idx = max(0, total_days - MAX_DAILY_PERIODS_IN_LATEST)
+
+    for idx, day in enumerate(sorted_days):
+        d_key = day["date"]
+        is_latest = idx == total_days - 1
+        # Keep full rankings for the latest day, bounded for older selectable days
+        r_limit = None if is_latest else HISTORICAL_PERIOD_RANKING_LIMIT
+        period_obj, s_point, full_ranks = _build_period_aggregation(
+            period_key=d_key,
+            label=d_key,
+            granularity="daily",
+            period_days=[day],
+            book_meta=book_meta,
+            meta_by_tk=meta_by_tk,
+            tk_to_id=tk_to_id,
+            watchlist=watchlist,
+            prev_period_all_rankings=prev_daily_rankings,
+            prev_period_key=prev_daily_key,
+            prev_period_label=prev_daily_key,
+            ranking_limit=r_limit,
+        )
+        daily_series.append(s_point)
+        if idx >= daily_keep_start_idx:
+            daily_order.append(d_key)
+            daily_items_all[d_key] = period_obj
+        prev_daily_rankings = full_ranks
+        prev_daily_key = d_key
+
+    # --- 2. WEEKLY ---
+    weekly_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for day in sorted_days:
+        weekly_groups[get_iso_week_key(day["date"])].append(day)
+
+    archived_weekly = dict((archived_rollups or {}).get("weekly") or {})
+    all_week_keys = sorted(set(weekly_groups.keys()) | set(archived_weekly.keys()))
+
+    weekly_computed: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+    prev_week_rankings: list[dict[str, Any]] | None = None
+    prev_week_key: str | None = None
+    prev_week_label: str | None = None
+
+    for idx, w_key in enumerate(all_week_keys):
+        w_days = weekly_groups.get(w_key)
+        arch = archived_weekly.get(w_key)
+        # Use archived rollup when it has equal or more days than live (i.e. days were pruned past retention)
+        if arch and (not w_days or arch["series_point"].get("days_count", 0) >= len(w_days)):
+            p_obj = dict(arch["period_summary"])
+            s_pt = dict(arch["series_point"])
+            weekly_computed[w_key] = (p_obj, s_pt)
+            prev_week_rankings = [
+                {**r, "_tk": (book_meta.get(r["id"]) or {}).get("tk", "")}
+                for r in (p_obj.get("rankings") or [])
+            ]
+            prev_week_key = w_key
+            prev_week_label = p_obj.get("label", w_key)
+        elif w_days:
+            w_label, r_start, r_end = get_iso_week_label(w_key)
+            is_latest = idx == len(all_week_keys) - 1
+            r_limit = None if is_latest else HISTORICAL_PERIOD_RANKING_LIMIT
+            p_obj, s_pt, full_ranks = _build_period_aggregation(
+                period_key=w_key,
+                label=w_label,
+                granularity="weekly",
+                period_days=w_days,
+                book_meta=book_meta,
+                meta_by_tk=meta_by_tk,
+                tk_to_id=tk_to_id,
+                watchlist=watchlist,
+                prev_period_all_rankings=prev_week_rankings,
+                prev_period_key=prev_week_key,
+                prev_period_label=prev_week_label,
+                ranking_limit=r_limit,
+                range_start=r_start,
+                range_end=r_end,
+            )
+            weekly_computed[w_key] = (p_obj, s_pt)
+            prev_week_rankings = full_ranks
+            prev_week_key = w_key
+            prev_week_label = w_label
+
+    weekly_series = [weekly_computed[k][1] for k in all_week_keys if k in weekly_computed]
+    weekly_order = [k for k in all_week_keys if k in weekly_computed][-MAX_WEEKLY_PERIODS_IN_LATEST:]
+    weekly_items = {k: weekly_computed[k][0] for k in weekly_order}
+
+    # --- 3. MONTHLY ---
+    monthly_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for day in sorted_days:
+        monthly_groups[get_month_key(day["date"])].append(day)
+
+    archived_monthly = dict((archived_rollups or {}).get("monthly") or {})
+    all_month_keys = sorted(set(monthly_groups.keys()) | set(archived_monthly.keys()))
+
+    monthly_computed: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+    prev_month_rankings: list[dict[str, Any]] | None = None
+    prev_month_key: str | None = None
+
+    for idx, m_key in enumerate(all_month_keys):
+        m_days = monthly_groups.get(m_key)
+        arch = archived_monthly.get(m_key)
+        if arch and (not m_days or arch["series_point"].get("days_count", 0) >= len(m_days)):
+            p_obj = dict(arch["period_summary"])
+            s_pt = dict(arch["series_point"])
+            monthly_computed[m_key] = (p_obj, s_pt)
+            prev_month_rankings = [
+                {**r, "_tk": (book_meta.get(r["id"]) or {}).get("tk", "")}
+                for r in (p_obj.get("rankings") or [])
+            ]
+            prev_month_key = m_key
+        elif m_days:
+            is_latest = idx == len(all_month_keys) - 1
+            r_limit = None if is_latest else HISTORICAL_PERIOD_RANKING_LIMIT
+            p_obj, s_pt, full_ranks = _build_period_aggregation(
+                period_key=m_key,
+                label=m_key,
+                granularity="monthly",
+                period_days=m_days,
+                book_meta=book_meta,
+                meta_by_tk=meta_by_tk,
+                tk_to_id=tk_to_id,
+                watchlist=watchlist,
+                prev_period_all_rankings=prev_month_rankings,
+                prev_period_key=prev_month_key,
+                prev_period_label=prev_month_key,
+                ranking_limit=r_limit,
+            )
+            monthly_computed[m_key] = (p_obj, s_pt)
+            prev_month_rankings = full_ranks
+            prev_month_key = m_key
+
+    monthly_series = [monthly_computed[k][1] for k in all_month_keys if k in monthly_computed]
+    monthly_order = [k for k in all_month_keys if k in monthly_computed][-MAX_MONTHLY_PERIODS_IN_LATEST:]
+    monthly_items = {k: monthly_computed[k][0] for k in monthly_order}
+
+    # --- 4. Retain 365 daily snapshots & archive rollups for expiring periods ---
+    updated_archived_weekly = dict(archived_weekly)
+    updated_archived_monthly = dict(archived_monthly)
+    if len(sorted_days) > max_history_days:
+        dropped_days = sorted_days[:-max_history_days]
+        retained_days = sorted_days[-max_history_days:]
+        dropped_weeks = {get_iso_week_key(d["date"]) for d in dropped_days}
+        dropped_months = {get_month_key(d["date"]) for d in dropped_days}
+        for wk in dropped_weeks:
+            if wk in weekly_computed:
+                p_obj, s_pt = weekly_computed[wk]
+                existing_arch = updated_archived_weekly.get(wk)
+                if not existing_arch or s_pt["days_count"] >= existing_arch["series_point"].get("days_count", 0):
+                    updated_archived_weekly[wk] = _compact_for_archive(p_obj, s_pt)
+        for mk in dropped_months:
+            if mk in monthly_computed:
+                p_obj, s_pt = monthly_computed[mk]
+                existing_arch = updated_archived_monthly.get(mk)
+                if not existing_arch or s_pt["days_count"] >= existing_arch["series_point"].get("days_count", 0):
+                    updated_archived_monthly[mk] = _compact_for_archive(p_obj, s_pt)
+    else:
+        retained_days = sorted_days
+
+    periods_payload = {
+        "daily": {
+            "order": daily_order,
+            "latest": daily_order[-1] if daily_order else None,
+            "items": daily_items_all,
+        },
+        "weekly": {
+            "order": weekly_order,
+            "latest": weekly_order[-1] if weekly_order else None,
+            "items": weekly_items,
+        },
+        "monthly": {
+            "order": monthly_order,
+            "latest": monthly_order[-1] if monthly_order else None,
+            "items": monthly_items,
+        },
+    }
+
+    series_payload = {
+        "daily": daily_series[-max_history_days:],
+        "weekly": weekly_series,
+        "monthly": monthly_series,
+    }
+
+    updated_archived_rollups = {
+        "weekly": updated_archived_weekly,
+        "monthly": updated_archived_monthly,
+    }
+
+    return periods_payload, series_payload, updated_archived_rollups, retained_days
+
+
 def build_datasets(
     crawl_result: dict[str, Any],
     *,
     history: dict[str, Any] | None = None,
     watchlist: dict[str, Any] | None = None,
+    max_history_days: int = MAX_HISTORY_DAYS,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build (latest_dashboard_payload, updated_history_payload) from crawl output."""
     today = crawl_result["date_kst"]
@@ -284,7 +986,16 @@ def build_datasets(
     stores_raw = crawl_result["stores"]
     watchlist = watchlist or {"publishers": [], "titles": [], "isbns": []}
 
-    hist_days: list[dict[str, Any]] = list((history or {}).get("days") or [])
+    history = history or {}
+    hist_days: list[dict[str, Any]] = list(history.get("days") or [])
+    book_meta: dict[str, dict[str, Any]] = {
+        k: dict(v) for k, v in (history.get("book_meta") or {}).items()
+    }
+    archived_rollups: dict[str, dict[str, Any]] = {
+        "weekly": dict((history.get("archived_rollups") or {}).get("weekly") or {}),
+        "monthly": dict((history.get("archived_rollups") or {}).get("monthly") or {}),
+    }
+
     # Previous snapshot strictly before today
     prev_days = [d for d in hist_days if d.get("date", "") < today]
     prev_days.sort(key=lambda d: d["date"])
@@ -357,7 +1068,15 @@ def build_datasets(
             }
         )
 
-    rows.sort(key=lambda r: (-r["composite_score"], -r["store_count"], r["_min_rank"], r["title"]))
+    rows.sort(
+        key=lambda r: (
+            -r["composite_score"],
+            -(r["yes24_sales"] or 0),
+            -r["store_count"],
+            r["_min_rank"],
+            r["title"],
+        )
+    )
 
     # Assign unified ranks & compute deltas vs previous day
     today_hist_books: dict[str, dict[str, Any]] = {}
@@ -425,9 +1144,28 @@ def build_datasets(
             "ap": row["aladin_sales_point"],
         }
 
-    # Update rolling 90-day history (replace same-day entry if re-run)
-    updated_days = [d for d in hist_days if d.get("date") != today]
-    updated_days.append(
+        book_meta[row["id"]] = _merge_book_meta(
+            book_meta.get(row["id"]),
+            {
+                "tk": row["tk"],
+                "isbn": row["isbn"],
+                "title": row["title"],
+                "subtitle": row["subtitle"],
+                "author": row["author"],
+                "publisher": row["publisher"],
+                "pub_date": row["pub_date"],
+                "tags": row["tags"],
+                "yes24_url": row["yes24_url"],
+                "kyobo_url": row["kyobo_url"],
+                "aladin_url": row["aladin_url"],
+                "kyobo_rating": row["kyobo_rating"],
+                "kyobo_reviews": row["kyobo_reviews"],
+            },
+        )
+
+    # Combine all daily snapshots (replace same-day entry if re-run)
+    all_days = [d for d in hist_days if d.get("date") != today]
+    all_days.append(
         {
             "date": today,
             "fetched_at": fetched_at,
@@ -435,26 +1173,49 @@ def build_datasets(
             "books": today_hist_books,
         }
     )
-    updated_days.sort(key=lambda d: d["date"])
-    updated_days = updated_days[-MAX_HISTORY_DAYS:]
-    updated_history = {
-        "version": 1,
-        "updated_at": fetched_at,
-        "days": updated_days,
+    all_days.sort(key=lambda d: d["date"])
+
+    # Build daily / weekly / monthly period aggregations & archive rollups beyond max_history_days
+    periods_payload, series_payload, updated_archived_rollups, retained_days = _build_all_periods(
+        all_days,
+        book_meta=book_meta,
+        watchlist=watchlist,
+        archived_rollups=archived_rollups,
+        max_history_days=max_history_days,
+    )
+
+    # Prune book_meta to IDs still referenced in retained_days so history stays lean
+    active_ids: set[str] = set()
+    active_tks: set[str] = set()
+    for d in retained_days:
+        for bid, rec in (d.get("books") or {}).items():
+            active_ids.add(bid)
+            if rec.get("tk"):
+                active_tks.add(rec["tk"])
+    pruned_book_meta = {
+        bid: meta
+        for bid, meta in book_meta.items()
+        if bid in active_ids or (meta.get("tk") and meta["tk"] in active_tks)
     }
 
-    # Attach compact per-book daily trend arrays from rolling history
-    # Pre-index history days by id and title_key for O(N) trend lookup
+    updated_history = {
+        "version": 2,
+        "updated_at": fetched_at,
+        "max_history_days": max_history_days,
+        "days": retained_days,
+        "book_meta": pruned_book_meta,
+        "archived_rollups": updated_archived_rollups,
+    }
+
+    # Attach compact per-book daily trend arrays from retained rolling history
     day_lookups: list[tuple[str, dict[str, dict[str, Any]], dict[str, dict[str, Any]]]] = []
-    for d in updated_days:
+    for d in retained_days:
         by_id = d.get("books") or {}
         by_tk = {rec["tk"]: rec for rec in by_id.values() if rec.get("tk")}
         day_lookups.append((d["date"], by_id, by_tk))
 
-    for row in rows:
+    def _collect_trend(bid: str, tk: str | None) -> list[dict[str, Any]]:
         trend: list[dict[str, Any]] = []
-        bid = row["id"]
-        tk = row["tk"]
         for d_str, by_id, by_tk in day_lookups:
             rec = by_id.get(bid) or (by_tk.get(tk) if tk else None)
             if rec:
@@ -469,18 +1230,40 @@ def build_datasets(
                         "ap": rec.get("ap"),
                     }
                 )
-        row["trend"] = trend
+        return trend
+
+    today_ids: set[str] = set()
+    for row in rows:
+        bid = row["id"]
+        tk = row["tk"]
+        today_ids.add(bid)
+        row["trend"] = _collect_trend(bid, tk)
         row.pop("tk", None)
 
-    # Rising & New Entries lists
+    # Extra daily trends for books that appear in historical periods but not in today's unified list
+    extra_trends: dict[str, list[dict[str, Any]]] = {}
+    for gran in ("daily", "weekly", "monthly"):
+        for p_obj in periods_payload[gran]["items"].values():
+            for item in p_obj.get("rankings") or []:
+                bid = item["id"]
+                if bid not in today_ids and bid not in extra_trends:
+                    tk = (pruned_book_meta.get(bid) or {}).get("tk")
+                    t_arr = _collect_trend(bid, tk)
+                    if t_arr:
+                        extra_trends[bid] = t_arr
+
+    # Rising & New Entries lists (legacy top-level fields for today)
     rising_ids: list[str] = []
     new_entry_ids: list[str] = []
     if has_prev_day:
         rising_candidates = [
             r
             for r in rows
-            if (r["delta_rank"] is not None and r["delta_rank"] > 0)
-            or (r["yes24_sales_delta"] is not None and r["yes24_sales_delta"] > 0)
+            if not r["is_new"]
+            and (
+                (r["delta_rank"] is not None and r["delta_rank"] > 0)
+                or (r["yes24_sales_delta"] is not None and r["yes24_sales_delta"] > 0)
+            )
         ]
         rising_candidates.sort(
             key=lambda r: (
@@ -492,7 +1275,7 @@ def build_datasets(
         rising_ids = [r["id"] for r in rising_candidates[:50]]
         new_entry_ids = [r["id"] for r in rows if r["is_new"]][:50]
 
-    # Publisher summary (top publishers by book count & average score)
+    # Publisher summary (top publishers by book count)
     pub_counter = Counter(r["publisher"] for r in rows if r["publisher"])
     publishers_summary = [
         {"name": pub, "count": cnt}
@@ -531,7 +1314,7 @@ def build_datasets(
             "yes24_sales_delta": None,
         }
 
-    # Keep raw store lists compact for Tab 3
+    # Keep raw store lists compact for Tab 3/4
     raw_by_store: dict[str, list[dict[str, Any]]] = {}
     for store_name in ("yes24", "kyobo", "aladin"):
         raw_by_store[store_name] = [
@@ -553,12 +1336,13 @@ def build_datasets(
         ]
 
     latest_payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "date_kst": today,
         "fetched_at": fetched_at,
         "has_prev_day": has_prev_day,
         "prev_date_kst": prev_date,
-        "history_days_count": len(updated_days),
+        "history_days_count": len(retained_days),
+        "history_retention_days": max_history_days,
         "status": store_status,
         "kpi": {
             "total_unique_books": len(rows),
@@ -576,6 +1360,9 @@ def build_datasets(
         "new_entry_ids": new_entry_ids,
         "unified": rows,
         "raw": raw_by_store,
+        "periods": periods_payload,
+        "series": series_payload,
+        "book_trends": extra_trends,
     }
 
     return latest_payload, updated_history
@@ -599,5 +1386,5 @@ def save_encrypted_outputs(
 def load_existing_history(history_path: Path | str, password: str) -> dict[str, Any]:
     p = Path(history_path)
     if not p.exists():
-        return {"version": 1, "days": []}
+        return {"version": 2, "days": [], "book_meta": {}, "archived_rollups": {"weekly": {}, "monthly": {}}}
     return read_encrypted_json(p, password)

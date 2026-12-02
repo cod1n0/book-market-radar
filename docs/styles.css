@@ -331,8 +331,99 @@ select {
 
 /* Main Content */
 .main-content {
-  padding-top: 20px;
+  padding-top: 18px;
   padding-bottom: 48px;
+}
+
+/* Period Control Bar */
+.period-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 18px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.period-bar-left,
+.period-bar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.period-bar-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.period-switcher,
+.metric-switcher {
+  display: inline-flex;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--paper);
+}
+
+.period-seg-btn,
+.metric-seg-btn {
+  padding: 6px 14px;
+  border: none;
+  border-right: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.period-seg-btn:last-child,
+.metric-seg-btn:last-child {
+  border-right: none;
+}
+
+.period-seg-btn:hover,
+.metric-seg-btn:hover {
+  background: var(--surface);
+  color: var(--navy);
+}
+
+.period-seg-btn.is-active,
+.metric-seg-btn.is-active {
+  background: var(--navy);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.period-select {
+  height: 34px;
+  min-width: 220px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.period-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #bfdbfe;
+  background: var(--navy-soft);
+  color: var(--navy);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* KPI Strip */
@@ -596,6 +687,17 @@ select {
   text-align: center !important;
 }
 
+.col-period-days {
+  width: 112px;
+  white-space: nowrap;
+}
+
+.period-days-main {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--navy);
+}
+
 .col-store {
   width: 126px;
 }
@@ -798,6 +900,122 @@ select {
   background: var(--navy);
   color: #ffffff;
   font-weight: 600;
+}
+
+/* Period Statistics Tab */
+.stats-section {
+  margin-bottom: 28px;
+}
+
+.stats-section:last-child {
+  margin-bottom: 0;
+}
+
+.stats-chart-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  padding: 16px 18px 14px;
+}
+
+.stats-chart-box {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.stats-single-note {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.stats-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.stats-summary-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.stats-summary-label {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.stats-summary-val {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.num-col {
+  text-align: right !important;
+  white-space: nowrap;
+}
+
+.share-col {
+  width: 150px;
+  white-space: nowrap;
+}
+
+.share-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.share-pct {
+  min-width: 44px;
+  text-align: right;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.share-bar-track {
+  flex: 1;
+  min-width: 58px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  overflow: hidden;
+}
+
+.share-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--navy);
+}
+
+.share-bar-fill-alt {
+  background: var(--watch);
+}
+
+.stats-more-wrap {
+  margin-top: 10px;
+  display: flex;
+  justify-content: center;
+}
+
+.chart-bar-hit {
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+
+.chart-bar-hit:hover {
+  opacity: 0.85;
 }
 
 /* Watchlist */
@@ -1032,6 +1250,16 @@ select {
   .kpi-grid {
     grid-template-columns: 1fr;
   }
+  .period-bar {
+    align-items: stretch;
+  }
+  .period-select {
+    flex: 1;
+    min-width: 0;
+  }
+  .stats-summary-strip {
+    grid-template-columns: 1fr;
+  }
   .date-meta {
     border-right: none;
     padding-right: 0;
@@ -1039,10 +1267,12 @@ select {
   .modal-store-grid {
     grid-template-columns: 1fr;
   }
-  .store-switcher {
+  .store-switcher,
+  .metric-switcher {
     width: 100%;
   }
-  .seg-btn {
+  .seg-btn,
+  .metric-seg-btn {
     flex: 1;
     padding: 8px 6px;
     font-size: 12px;

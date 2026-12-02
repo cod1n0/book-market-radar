@@ -3,16 +3,39 @@
 const SESSION_KEY = "book_market_radar_pw_v1";
 const DATA_URL = "./data/latest.enc.json";
 const PAGE_SIZE = 50;
+const PUB_STATS_PREVIEW = 20;
+
+const GRANULARITY_LABELS = {
+  daily: "일별",
+  weekly: "주별",
+  monthly: "월별",
+};
+
+const PREV_LABEL_PREFIX = {
+  daily: "전일",
+  weekly: "전주",
+  monthly: "전월",
+};
+
+const METRIC_META = {
+  avg_yes24_sales: { label: "평균 YES24 판매지수", unit: "", short: "평균 판매지수" },
+  total_books: { label: "통합 수집 도서 수", unit: "권", short: "통합 도서 수" },
+  overlap3_count: { label: "3사 교차 진입 권수", unit: "권", short: "3사 교차 권수" },
+};
 
 const state = {
   data: null,
+  granularity: "daily",
+  periodKey: null,
+  statsMetric: "avg_yes24_sales",
+  showAllPublishers: false,
   activeTab: "unified",
   rawStore: "yes24",
   search: "",
   publisher: "",
   overlap: "all",
   topic: "",
-  sortKey: "unified_rank",
+  sortKey: "rank",
   sortDir: "asc",
   page: 1,
 };
@@ -31,6 +54,11 @@ function escapeHtml(value) {
 function fmtNum(val) {
   if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
   return Number(val).toLocaleString("ko-KR");
+}
+
+function fmtPct(val) {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
+  return `${Number(val).toFixed(1)}%`;
 }
 
 function base64ToBytes(b64) {
@@ -109,7 +137,7 @@ async function tryUnlock(password, { silentFail = false } = {}) {
   try {
     const envelope = await fetchEncryptedBundle();
     const payload = await decryptEnvelope(envelope, password);
-    state.data = payload;
+    state.data = normalizePayload(payload);
     sessionStorage.setItem(SESSION_KEY, password);
     $("password-input").value = "";
     $("gate-view").hidden = true;
@@ -142,6 +170,102 @@ function logout() {
   $("password-input").focus();
 }
 
+/* Fallback normalization if a v1 payload is ever loaded */
+function normalizePayload(payload) {
+  if (payload && payload.periods && payload.periods.daily) {
+    return payload;
+  }
+  const dateKst = payload.date_kst || "unknown";
+  const rankings = (payload.unified || []).map((b) => ({
+    ...b,
+    rank: b.unified_rank,
+    prev_rank: b.delta_rank !== null && b.delta_rank !== undefined ? b.unified_rank + b.delta_rank : null,
+    days_in_period: 1,
+    avg_rank: b.unified_rank,
+    best_rank: b.unified_rank,
+    score: b.composite_score,
+    topics: b.tags || ["IT 일반"],
+    links: { yes24: b.yes24_url, kyobo: b.kyobo_url, aladin: b.aladin_url },
+  }));
+  const byId = new Map(rankings.map((r) => [r.id, r]));
+  const fallbackPeriod = {
+    period: dateKst,
+    label: dateKst,
+    granularity: "daily",
+    days_count: 1,
+    start_date: dateKst,
+    end_date: dateKst,
+    has_prev: Boolean(payload.has_prev_day),
+    prev_period: payload.prev_date_kst || null,
+    prev_label: payload.prev_date_kst || null,
+    kpi: {
+      total_books: rankings.length,
+      three_store_overlap: payload.kpi?.three_store_overlap || 0,
+      two_plus_overlap: payload.kpi?.two_plus_overlap || 0,
+      new_entries_count: payload.kpi?.new_entries_count || 0,
+      recent_releases_count: payload.kpi?.recent_releases_count || 0,
+      watched_count: payload.kpi?.watched_count || 0,
+      avg_yes24_sales: null,
+      top_highlight: payload.kpi?.top_highlight
+        ? { ...payload.kpi.top_highlight, rank: payload.kpi.top_highlight.unified_rank }
+        : null,
+    },
+    rankings,
+    rising: (payload.rising_ids || []).map((id) => byId.get(id)).filter(Boolean),
+    new_entries: (payload.new_entry_ids || []).map((id) => byId.get(id)).filter(Boolean),
+    topic_stats: [],
+    publisher_stats: [],
+  };
+  return {
+    ...payload,
+    periods: {
+      daily: { order: [dateKst], latest: dateKst, items: { [dateKst]: fallbackPeriod } },
+      weekly: { order: [dateKst], latest: dateKst, items: { [dateKst]: { ...fallbackPeriod, granularity: "weekly" } } },
+      monthly: { order: [dateKst], latest: dateKst, items: { [dateKst]: { ...fallbackPeriod, granularity: "monthly" } } },
+    },
+    series: { daily: [], weekly: [], monthly: [] },
+    book_trends: {},
+  };
+}
+
+function getPeriodBucket(granularity = state.granularity) {
+  return (state.data && state.data.periods && state.data.periods[granularity]) || { order: [], latest: null, items: {} };
+}
+
+function getActivePeriod() {
+  const bucket = getPeriodBucket();
+  const key = state.periodKey && bucket.items[state.periodKey] ? state.periodKey : bucket.latest;
+  return (key && bucket.items[key]) || null;
+}
+
+function getBookTopics(book) {
+  return book.topics || book.tags || [];
+}
+
+function getBookRank(book) {
+  return book.rank !== undefined ? book.rank : book.unified_rank;
+}
+
+function getBookScore(book) {
+  return book.score !== undefined ? book.score : book.composite_score;
+}
+
+function getBookLinks(book) {
+  if (book.links) return book.links;
+  return {
+    yes24: book.yes24_url || null,
+    kyobo: book.kyobo_url || null,
+    aladin: book.aladin_url || null,
+  };
+}
+
+function formatPeriodOptionLabel(granularity, pObj, isLatest) {
+  if (granularity === "daily") {
+    return isLatest ? `${pObj.label} (최신)` : pObj.label;
+  }
+  return `${pObj.label} (${pObj.days_count}일 누적)`;
+}
+
 /* Dashboard Initialization */
 function initDashboard() {
   const d = state.data;
@@ -152,11 +276,19 @@ function initDashboard() {
   }
 
   renderStoreBadges(d.status || {});
-  renderKpis(d);
-  populateFilters(d);
-  $("footer-history-info").textContent = `누적 히스토리 ${d.history_days_count || 1}일 (최대 90일 보관)`;
 
-  renderActiveTab();
+  state.granularity = "daily";
+  state.periodKey = getPeriodBucket("daily").latest;
+  state.page = 1;
+  state.showAllPublishers = false;
+
+  const retentionDays = d.history_retention_days || 365;
+  const wCount = (d.series?.weekly || []).length;
+  const mCount = (d.series?.monthly || []).length;
+  $("footer-history-info").textContent = `누적 일별 ${d.history_days_count || 1}일 (최대 ${retentionDays}일 보관) · 주별 ${wCount}주 · 월별 ${mCount}개월`;
+
+  syncPeriodControls();
+  refreshForActivePeriod();
 }
 
 function renderStoreBadges(status) {
@@ -173,72 +305,150 @@ function renderStoreBadges(status) {
   $("store-badges").innerHTML = html;
 }
 
-function renderKpis(d) {
-  const kpi = d.kpi || {};
-  $("kpi-total").textContent = `${fmtNum(kpi.total_unique_books)}권`;
-  $("kpi-total-sub").textContent = "3사 IT Top 200 중복 통합";
+function syncPeriodControls() {
+  document.querySelectorAll(".period-seg-btn").forEach((btn) => {
+    const active = btn.dataset.granularity === state.granularity;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+
+  const bucket = getPeriodBucket();
+  const sel = $("period-select");
+  const orderDesc = [...(bucket.order || [])].reverse();
+  if (!state.periodKey || !bucket.items[state.periodKey]) {
+    state.periodKey = bucket.latest || orderDesc[0] || null;
+  }
+
+  sel.innerHTML = orderDesc
+    .map((key, idx) => {
+      const pObj = bucket.items[key];
+      const text = formatPeriodOptionLabel(state.granularity, pObj, idx === 0 && orderDesc.length > 1);
+      return `<option value="${escapeHtml(key)}">${escapeHtml(text)}</option>`;
+    })
+    .join("");
+
+  if (state.periodKey) {
+    sel.value = state.periodKey;
+  }
+
+  const period = getActivePeriod();
+  const badge = $("period-badge");
+  if (!period) {
+    badge.textContent = "데이터 없음";
+  } else if (state.granularity === "daily") {
+    badge.textContent = period.has_prev
+      ? `전일(${period.prev_label}) 비교`
+      : "1일 차 기준";
+  } else {
+    badge.textContent = period.has_prev
+      ? `${period.days_count}일 누적 · ${PREV_LABEL_PREFIX[state.granularity]}(${period.prev_period}) 비교`
+      : `${period.days_count}일 누적 · 첫 ${GRANULARITY_LABELS[state.granularity]} 기준`;
+  }
+}
+
+function refreshForActivePeriod() {
+  const period = getActivePeriod();
+  if (!period) return;
+
+  // Reset days_in_period sort if returning to daily view
+  if (state.granularity === "daily" && state.sortKey === "days_in_period") {
+    state.sortKey = "rank";
+    state.sortDir = "asc";
+  }
+
+  renderKpis(period);
+  populateFilters(period);
+  renderActiveTab();
+}
+
+function renderKpis(period) {
+  const kpi = period.kpi || {};
+  const gran = state.granularity;
+  const prevPrefix = PREV_LABEL_PREFIX[gran];
+
+  $("kpi-total").textContent = `${fmtNum(kpi.total_books)}권`;
+  $("kpi-total-sub").textContent =
+    gran === "daily"
+      ? `${period.label} · 3사 IT Top 200 통합`
+      : `${period.label} · ${period.days_count}일 누적`;
 
   $("kpi-overlap").textContent = `${fmtNum(kpi.three_store_overlap)}권`;
   $("kpi-overlap-sub").textContent = `2사 이상 교차 ${fmtNum(kpi.two_plus_overlap)}권`;
 
   const top = kpi.top_highlight;
-  if (d.has_prev_day && top && top.delta_rank > 0) {
-    $("kpi-top-label").textContent = "오늘의 급상승 1위";
+  if (period.has_prev && top && top.delta_rank > 0) {
+    $("kpi-top-label").textContent = `${prevPrefix} 대비 급상승 1위`;
     $("kpi-top-title").textContent = top.title;
-    $("kpi-top-sub").textContent = `통합 ${top.unified_rank}위 (▲${top.delta_rank}) · ${top.publisher}`;
+    $("kpi-top-sub").textContent = `통합 ${top.rank}위 (▲${top.delta_rank}) · ${top.publisher}`;
   } else if (top) {
-    $("kpi-top-label").textContent = "오늘의 통합 1위";
+    $("kpi-top-label").textContent = `${GRANULARITY_LABELS[gran]} 통합 1위`;
     $("kpi-top-title").textContent = top.title;
-    $("kpi-top-sub").textContent = `3사 통합 1위 · ${top.publisher}`;
+    $("kpi-top-sub").textContent = `3사 통합 ${top.rank}위 · ${top.publisher}`;
   } else {
+    $("kpi-top-label").textContent = "주목 도서";
     $("kpi-top-title").textContent = "—";
     $("kpi-top-sub").textContent = "데이터 없음";
   }
 
-  if (d.has_prev_day) {
-    $("kpi-new-label").textContent = "전일 대비 신규 진입";
+  if (period.has_prev) {
+    $("kpi-new-label").textContent = `${prevPrefix} 대비 신규 진입`;
     $("kpi-new").textContent = `${fmtNum(kpi.new_entries_count)}권`;
-    $("kpi-new-sub").textContent = `비교 기준일 ${d.prev_date_kst}`;
+    $("kpi-new-sub").textContent = `비교 기준 ${period.prev_period}`;
   } else {
+    const nextHint =
+      gran === "daily"
+        ? "전일 비교는 2일 차부터 표시"
+        : gran === "weekly"
+        ? "전주 비교는 2주 차부터 표시"
+        : "전월 비교는 2개월 차부터 표시";
     $("kpi-new-label").textContent = "최근 60일 신간";
     $("kpi-new").textContent = `${fmtNum(kpi.recent_releases_count)}권`;
-    $("kpi-new-sub").textContent = "전일 비교는 2일 차부터 표시";
+    $("kpi-new-sub").textContent = nextHint;
   }
 
   $("kpi-watched").textContent = `${fmtNum(kpi.watched_count)}권`;
 }
 
-function populateFilters(d) {
+function populateFilters(period) {
+  const pubStats = period.publisher_stats || [];
   const pubSelect = $("publisher-select");
-  const currentPub = state.publisher;
+  const validPubs = new Set(pubStats.map((p) => p.publisher));
+  if (state.publisher && !validPubs.has(state.publisher)) {
+    state.publisher = "";
+  }
   pubSelect.innerHTML = `<option value="">전체 출판사</option>`;
-  (d.publishers || []).forEach((p) => {
+  pubStats.forEach((p) => {
     const opt = document.createElement("option");
-    opt.value = p.name;
-    opt.textContent = `${p.name} (${p.count})`;
+    opt.value = p.publisher;
+    opt.textContent = `${p.publisher} (${p.book_count})`;
     pubSelect.appendChild(opt);
   });
-  pubSelect.value = currentPub;
+  pubSelect.value = state.publisher;
 
+  const topicStats = period.topic_stats || [];
+  const validTopics = new Set(topicStats.map((t) => t.topic));
+  if (state.topic && !validTopics.has(state.topic)) {
+    state.topic = "";
+  }
   const pills = $("topic-pills");
   const allPill = `<button type="button" class="topic-pill ${state.topic === "" ? "is-active" : ""}" data-topic="">전체 주제</button>`;
-  const topicBtns = (d.topics || [])
+  const topicBtns = topicStats
     .map(
       (t) =>
-        `<button type="button" class="topic-pill ${state.topic === t.name ? "is-active" : ""}" data-topic="${escapeHtml(t.name)}">${escapeHtml(t.name)} (${t.count})</button>`
+        `<button type="button" class="topic-pill ${state.topic === t.topic ? "is-active" : ""}" data-topic="${escapeHtml(t.topic)}">${escapeHtml(t.topic)} (${t.book_count})</button>`
     )
     .join("");
   pills.innerHTML = allPill + topicBtns;
 }
 
 /* Filtering & Sorting */
-function filterUnifiedBooks(books) {
+function filterBooks(books) {
   const q = state.search.trim().toLowerCase();
   return books.filter((b) => {
     if (state.publisher && b.publisher !== state.publisher) return false;
     if (state.overlap === "3" && b.store_count < 3) return false;
     if (state.overlap === "2" && b.store_count < 2) return false;
-    if (state.topic && !(b.tags || []).includes(state.topic)) return false;
+    if (state.topic && !getBookTopics(b).includes(state.topic)) return false;
     if (q) {
       const hay = `${b.title} ${b.subtitle || ""} ${b.author || ""} ${b.publisher || ""} ${b.isbn || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -247,7 +457,7 @@ function filterUnifiedBooks(books) {
   });
 }
 
-function sortUnifiedBooks(books) {
+function sortBooks(books) {
   const key = state.sortKey;
   const dir = state.sortDir === "asc" ? 1 : -1;
   return [...books].sort((a, b) => {
@@ -276,17 +486,31 @@ function renderInlineDelta(delta, suffix = "") {
   return `<span class="store-cell-delta" style="color:var(--down)">▼${fmtNum(Math.abs(delta))}${suffix}</span>`;
 }
 
-/* Tab 1: Unified */
+/* Tab 1: Unified Ranking */
 function renderUnifiedTab() {
-  const filtered = sortUnifiedBooks(filterUnifiedBooks(state.data.unified || []));
+  const period = getActivePeriod();
+  if (!period) return;
+  const isMultiDayMode = state.granularity !== "daily";
+
+  $("th-period-days").hidden = !isMultiDayMode;
+  $("unified-section-title").textContent = `3사 통합 IT 베스트셀러 랭킹 · ${period.label}`;
+  $("unified-section-desc").textContent = isMultiDayMode
+    ? `${GRANULARITY_LABELS[state.granularity]} 평균 통합점수 기준 정렬(${period.days_count}일 누적 · 동점 시 진입일수 및 최대 판매지수 우선). 행을 클릭하면 상세 추이를 볼 수 있습니다.`
+    : "각 서점 순위 점수(1~200위)와 다중 서점 교차 진입 가산점을 합산해 100점 만점으로 산출합니다. 행을 클릭하면 상세 추이를 볼 수 있습니다.";
+
+  const allRows = period.rankings || [];
+  const filtered = sortBooks(filterBooks(allRows));
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   if (state.page > totalPages) state.page = 1;
   const start = (state.page - 1) * PAGE_SIZE;
   const pageRows = filtered.slice(start, start + PAGE_SIZE);
 
-  $("unified-count").textContent = `표시 ${fmtNum(filtered.length)}권 / 전체 ${fmtNum((state.data.unified || []).length)}권`;
+  const totalPeriodBooks = period.kpi?.total_books ?? allRows.length;
+  $("unified-count").textContent =
+    allRows.length < totalPeriodBooks
+      ? `표시 ${fmtNum(filtered.length)}권 / 상위 ${fmtNum(allRows.length)}권 (기간 전체 ${fmtNum(totalPeriodBooks)}권)`
+      : `표시 ${fmtNum(filtered.length)}권 / 전체 ${fmtNum(allRows.length)}권`;
 
-  // Update header sort indicators
   document.querySelectorAll("#unified-table thead th.sortable").forEach((th) => {
     th.classList.remove("sort-asc", "sort-desc");
     if (th.dataset.sort === state.sortKey) {
@@ -294,26 +518,31 @@ function renderUnifiedTab() {
     }
   });
 
+  const colSpan = isMultiDayMode ? 8 : 7;
   const tbody = $("unified-tbody");
   if (!pageRows.length) {
-    tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><strong>조건에 맞는 도서가 없습니다.</strong>검색어 또는 필터를 조정해 보세요.</div></td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="${colSpan}"><div class="empty-state"><strong>조건에 맞는 도서가 없습니다.</strong>검색어 또는 필터를 조정해 보세요.</div></td></tr>`;
     $("unified-pagination").innerHTML = "";
     return;
   }
 
   tbody.innerHTML = pageRows
     .map((b) => {
-      const rankCls = b.unified_rank <= 10 ? "rank-num rank-top" : "rank-num";
+      const rank = getBookRank(b);
+      const score = getBookScore(b);
+      const rankCls = rank <= 10 ? "rank-num rank-top" : "rank-num";
       const rowCls = b.is_watched ? "clickable-row is-watched-row" : "clickable-row";
-      const watchBadge = b.is_watched
-        ? `<span class="mini-tag watch-tag">자사·관심</span>`
-        : "";
-      const tagsHtml = (b.tags || [])
+      const watchBadge = b.is_watched ? `<span class="mini-tag watch-tag">자사·관심</span>` : "";
+      const tagsHtml = getBookTopics(b)
         .map((t) => `<span class="mini-tag">${escapeHtml(t)}</span>`)
         .join("");
 
+      const periodDaysCell = isMultiDayMode
+        ? `<td class="col-period-days"><span class="period-days-main">${b.days_in_period}/${period.days_count}일</span><span class="store-cell-sub">평균 ${b.avg_rank !== null && b.avg_rank !== undefined ? Number(b.avg_rank).toFixed(1) : "—"} · 최고 ${b.best_rank ? `${b.best_rank}위` : "—"}</span></td>`
+        : "";
+
       const yCell = b.yes24_rank
-        ? `<span class="store-cell-rank">${b.yes24_rank}위</span>${renderInlineDelta(b.yes24_delta)}<span class="store-cell-sub">${b.yes24_sales !== null ? fmtNum(b.yes24_sales) : "—"}${renderInlineDelta(b.yes24_sales_delta)}</span>`
+        ? `<span class="store-cell-rank">${b.yes24_rank}위</span>${renderInlineDelta(b.yes24_delta)}<span class="store-cell-sub">${b.yes24_sales !== null && b.yes24_sales !== undefined ? fmtNum(b.yes24_sales) : "—"}${renderInlineDelta(b.yes24_sales_delta)}</span>`
         : `<span class="cell-empty">—</span>`;
 
       const kCell = b.kyobo_rank
@@ -321,13 +550,14 @@ function renderUnifiedTab() {
         : `<span class="cell-empty">—</span>`;
 
       const aCell = b.aladin_rank
-        ? `<span class="store-cell-rank">${b.aladin_rank}위</span>${renderInlineDelta(b.aladin_delta)}<span class="store-cell-sub">${b.aladin_sales_point !== null ? fmtNum(b.aladin_sales_point) : "—"}${renderInlineDelta(b.aladin_sales_delta)}</span>`
+        ? `<span class="store-cell-rank">${b.aladin_rank}위</span>${renderInlineDelta(b.aladin_delta)}<span class="store-cell-sub">${b.aladin_sales_point !== null && b.aladin_sales_point !== undefined ? fmtNum(b.aladin_sales_point) : "—"}${renderInlineDelta(b.aladin_sales_delta)}</span>`
         : `<span class="cell-empty">—</span>`;
 
       return `
         <tr class="${rowCls}" data-book-id="${escapeHtml(b.id)}">
-          <td class="col-rank"><span class="${rankCls}">${b.unified_rank}</span></td>
+          <td class="col-rank"><span class="${rankCls}">${rank}</span></td>
           <td class="col-delta">${renderDeltaBadge(b.delta_rank, b.is_new)}</td>
+          ${periodDaysCell}
           <td class="col-book">
             <div class="book-title-line">
               <span class="book-title">${escapeHtml(b.title)}</span>
@@ -341,8 +571,8 @@ function renderUnifiedTab() {
           <td class="col-store">${aCell}</td>
           <td class="col-score">
             <div class="score-wrap">
-              <span class="score-num">${Number(b.composite_score).toFixed(1)}</span>
-              <div class="score-bar-track"><div class="score-bar-fill" style="width:${Math.min(100, b.composite_score)}%"></div></div>
+              <span class="score-num">${Number(score).toFixed(1)}</span>
+              <div class="score-bar-track"><div class="score-bar-fill" style="width:${Math.min(100, score)}%"></div></div>
             </div>
           </td>
         </tr>
@@ -378,21 +608,30 @@ function renderPagination(totalPages) {
 
 /* Tab 2: Movers & New Entries */
 function renderMoversTab() {
-  const d = state.data;
-  const allFiltered = filterUnifiedBooks(d.unified || []);
-  const byId = new Map(allFiltered.map((b) => [b.id, b]));
+  const period = getActivePeriod();
+  if (!period) return;
+
+  const gran = state.granularity;
+  const prevPrefix = PREV_LABEL_PREFIX[gran];
+  const allFiltered = filterBooks(period.rankings || []);
   const banner = $("day1-banner");
 
-  if (!d.has_prev_day) {
+  if (!period.has_prev) {
+    const unitHint =
+      gran === "daily"
+        ? "전일 비교 데이터는 2일 차 수집부터 자동으로 누적됩니다."
+        : gran === "weekly"
+        ? "전주 비교 데이터는 2주 차 스냅샷이 누적되면 자동으로 표시됩니다."
+        : "전월 비교 데이터는 다음 달 스냅샷이 누적되면 자동으로 표시됩니다.";
     banner.hidden = false;
-    banner.innerHTML = `<strong>1일 차 기준 스냅샷 (${escapeHtml(d.date_kst)})</strong> — 전일 비교 데이터는 내일 오전 07:00 KST 수집부터 자동으로 누적됩니다. 오늘은 <strong>YES24 판매지수 상위 도서</strong>와 <strong>최근 60일 신간 베스트</strong>를 먼저 확인할 수 있습니다.`;
+    banner.innerHTML = `<strong>첫 ${GRANULARITY_LABELS[gran]} 기준 기간 (${escapeHtml(period.label)} · ${period.days_count}일 누적)</strong> — ${unitHint} 현재 기간의 <strong>YES24 판매지수 상위 도서</strong>와 <strong>최근 60일 신간 베스트</strong>를 먼저 확인할 수 있습니다.`;
 
-    // Left: Top YES24 sales index
     $("movers-left-title").textContent = "YES24 판매지수 상위 TOP 30";
-    $("movers-left-desc").textContent = "판매지수 기준 현재 시장 수요가 가장 높은 IT 도서";
-    $("movers-left-thead").innerHTML = `<tr><th class="col-rank">순위</th><th>도서명 · 출판사</th><th style="text-align:right">YES24 판매지수</th><th>교보/알라딘</th></tr>`;
+    $("movers-left-desc").textContent = `${period.label} 기준 시장 수요가 가장 높은 IT 도서`;
+    $("movers-left-thead").innerHTML = `<tr><th class="col-rank">순위</th><th>도서명 · 출판사</th><th class="num-col">YES24 판매지수</th><th>교보/알라딘</th></tr>`;
+
     const topSales = [...allFiltered]
-      .filter((b) => b.yes24_sales !== null)
+      .filter((b) => b.yes24_sales !== null && b.yes24_sales !== undefined)
       .sort((a, b) => (b.yes24_sales || 0) - (a.yes24_sales || 0))
       .slice(0, 30);
 
@@ -404,16 +643,15 @@ function renderMoversTab() {
             <td class="col-rank"><strong>${i + 1}</strong></td>
             <td>
               <div class="book-title">${escapeHtml(b.title)}</div>
-              <div class="book-meta">${escapeHtml(b.publisher)} · 통합 ${b.unified_rank}위</div>
+              <div class="book-meta">${escapeHtml(b.publisher)} · 통합 ${getBookRank(b)}위${gran !== "daily" ? ` · ${b.days_in_period}일 진입` : ""}</div>
             </td>
-            <td style="text-align:right;font-weight:700;color:var(--navy)">${fmtNum(b.yes24_sales)}</td>
+            <td class="num-col" style="font-weight:700;color:var(--navy)">${fmtNum(b.yes24_sales)}</td>
             <td class="book-meta">교보 ${b.kyobo_rank ? `${b.kyobo_rank}위` : "—"} / 알라딘 ${b.aladin_rank ? `${b.aladin_rank}위` : "—"}</td>
           </tr>`
           )
           .join("")
       : `<tr><td colspan="4" class="cell-empty">표시할 도서가 없습니다.</td></tr>`;
 
-    // Right: Recent releases within 60 days
     $("movers-right-title").textContent = "최근 60일 신간 베스트";
     $("movers-right-desc").textContent = "최근 출간되어 빠르게 3사 IT 순위권에 진입한 신간";
     $("movers-right-thead").innerHTML = `<tr><th class="col-rank">통합</th><th>도서명 · 출판사</th><th>출간일</th><th>진입 서점</th></tr>`;
@@ -423,7 +661,7 @@ function renderMoversTab() {
           .map(
             (b) => `
           <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}">
-            <td class="col-rank"><strong>${b.unified_rank}</strong></td>
+            <td class="col-rank"><strong>${getBookRank(b)}</strong></td>
             <td>
               <div class="book-title">${escapeHtml(b.title)}</div>
               <div class="book-meta">${escapeHtml(b.author)} · ${escapeHtml(b.publisher)}</div>
@@ -438,39 +676,39 @@ function renderMoversTab() {
   }
 
   banner.hidden = true;
-  $("movers-left-title").textContent = "전일 대비 급상승 도서";
-  $("movers-left-desc").textContent = `${d.prev_date_kst} 대비 통합 순위 또는 판매지수가 크게 오른 도서`;
-  $("movers-left-thead").innerHTML = `<tr><th class="col-rank">통합</th><th class="col-delta">변동</th><th>도서명 · 출판사</th><th style="text-align:right">판매지수 증감</th></tr>`;
+  $("movers-left-title").textContent = `${prevPrefix} 대비 급상승 도서`;
+  $("movers-left-desc").textContent = `${period.prev_label} 대비 통합 순위 또는 판매지수가 크게 오른 도서`;
+  $("movers-left-thead").innerHTML = `<tr><th class="col-rank">통합</th><th class="col-delta">변동</th><th>도서명 · 출판사</th><th class="num-col">판매지수 증감</th></tr>`;
 
-  const risingList = (d.rising_ids || []).map((id) => byId.get(id)).filter(Boolean);
+  const risingList = filterBooks(period.rising || []);
   $("movers-left-tbody").innerHTML = risingList.length
     ? risingList
         .map(
           (b) => `
         <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}">
-          <td class="col-rank"><strong>${b.unified_rank}</strong></td>
+          <td class="col-rank"><strong>${getBookRank(b)}</strong></td>
           <td class="col-delta">${renderDeltaBadge(b.delta_rank, false)}</td>
           <td>
             <div class="book-title">${escapeHtml(b.title)}</div>
-            <div class="book-meta">${escapeHtml(b.publisher)}</div>
+            <div class="book-meta">${escapeHtml(b.publisher)}${gran !== "daily" ? ` · ${b.days_in_period}/${period.days_count}일` : ""}</div>
           </td>
-          <td style="text-align:right">${b.yes24_sales_delta !== null ? renderInlineDelta(b.yes24_sales_delta) : "—"}</td>
+          <td class="num-col">${b.yes24_sales_delta !== null && b.yes24_sales_delta !== undefined ? renderInlineDelta(b.yes24_sales_delta) : "—"}</td>
         </tr>`
         )
         .join("")
-    : `<tr><td colspan="4" class="cell-empty">전일 대비 급상승 도서가 없습니다.</td></tr>`;
+    : `<tr><td colspan="4" class="cell-empty">${prevPrefix} 대비 급상승 도서가 없습니다.</td></tr>`;
 
   $("movers-right-title").textContent = "신규 진입 도서 (NEW)";
-  $("movers-right-desc").textContent = `${d.prev_date_kst}에 없었다가 오늘 새로 진입한 도서`;
+  $("movers-right-desc").textContent = `${period.prev_label}에 없었다가 ${period.label}에 새로 진입한 도서`;
   $("movers-right-thead").innerHTML = `<tr><th class="col-rank">통합</th><th>도서명 · 출판사</th><th>YES24 / 교보 / 알라딘</th></tr>`;
 
-  const newList = (d.new_entry_ids || []).map((id) => byId.get(id)).filter(Boolean);
+  const newList = filterBooks(period.new_entries || []);
   $("movers-right-tbody").innerHTML = newList.length
     ? newList
         .map(
           (b) => `
         <tr class="clickable-row" data-book-id="${escapeHtml(b.id)}">
-          <td class="col-rank"><strong>${b.unified_rank}</strong></td>
+          <td class="col-rank"><strong>${getBookRank(b)}</strong></td>
           <td>
             <div class="book-title">${escapeHtml(b.title)}</div>
             <div class="book-meta">${escapeHtml(b.author)} · ${escapeHtml(b.publisher)}</div>
@@ -482,10 +720,253 @@ function renderMoversTab() {
     : `<tr><td colspan="3" class="cell-empty">신규 진입 도서가 없습니다.</td></tr>`;
 }
 
-/* Tab 3: Raw Store Rankings */
+/* Tab 3: Period Statistics (Trend Chart · Topic Stats · Publisher Stats) */
+function renderStatsTab() {
+  const period = getActivePeriod();
+  if (!period) return;
+
+  const gran = state.granularity;
+  const granLabel = GRANULARITY_LABELS[gran];
+  const series = (state.data.series && state.data.series[gran]) || [];
+
+  $("stats-trend-title").textContent = `${granLabel} 시장 추이 (${METRIC_META[state.statsMetric].label})`;
+  $("stats-topic-title").textContent = `세부 주제별 시장 현황 · ${period.label}`;
+  $("stats-pub-title").textContent = `출판사별 시장 점유율 · ${period.label}`;
+
+  document.querySelectorAll(".metric-seg-btn").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.metric === state.statsMetric);
+  });
+
+  renderPeriodTrendChart(series, period);
+  renderTopicStatsTable(period.topic_stats || []);
+  renderPublisherStatsTable(period.publisher_stats || []);
+}
+
+function renderPeriodTrendChart(series, activePeriod) {
+  const box = $("stats-trend-chart");
+  const summaryEl = $("stats-trend-summary");
+  const metricKey = state.statsMetric;
+  const meta = METRIC_META[metricKey];
+
+  const activePoint =
+    series.find((pt) => pt.period === activePeriod.period) ||
+    series[series.length - 1] ||
+    null;
+
+  if (activePoint) {
+    summaryEl.innerHTML = `
+      <div class="stats-summary-item">
+        <span class="stats-summary-label">선택 기간 평균 YES24 판매지수</span>
+        <span class="stats-summary-val">${activePoint.avg_yes24_sales !== null && activePoint.avg_yes24_sales !== undefined ? fmtNum(activePoint.avg_yes24_sales) : "—"}</span>
+      </div>
+      <div class="stats-summary-item">
+        <span class="stats-summary-label">최대 점수 점유 주제</span>
+        <span class="stats-summary-val">${activePoint.top_topic ? `${escapeHtml(activePoint.top_topic)} (${fmtPct(activePoint.top_topic_share)})` : "—"}</span>
+      </div>
+      <div class="stats-summary-item">
+        <span class="stats-summary-label">누적 ${GRANULARITY_LABELS[state.granularity]} 기간 수</span>
+        <span class="stats-summary-val">${fmtNum(series.length)}개 기간 (선택: ${activePoint.days_count}일 누적)</span>
+      </div>
+    `;
+  } else {
+    summaryEl.innerHTML = "";
+  }
+
+  if (!series.length) {
+    box.innerHTML = `<div class="empty-state"><strong>추이 데이터가 아직 없습니다.</strong></div>`;
+    return;
+  }
+
+  // Show up to the latest 30 points for readability
+  const displaySeries = series.slice(-30);
+  const values = displaySeries.map((pt) => Number(pt[metricKey] ?? 0));
+  const maxVal = Math.max(1, ...values);
+  const yMax = Math.ceil(maxVal * 1.15);
+
+  const width = 920;
+  const height = 220;
+  const pad = { top: 24, right: 24, bottom: 38, left: 66 };
+  const innerW = width - pad.left - pad.right;
+  const innerH = height - pad.top - pad.bottom;
+
+  const yPos = (v) => pad.top + innerH - (v / yMax) * innerH;
+  const ticks = [0, Math.round(yMax / 2), yMax];
+
+  const gridSvg = ticks
+    .map((tv) => {
+      const y = yPos(tv).toFixed(1);
+      return `
+        <line x1="${pad.left}" y1="${y}" x2="${width - pad.right}" y2="${y}" stroke="#e2e8f0" stroke-dasharray="${tv === 0 ? "" : "3,3"}" />
+        <text x="${pad.left - 10}" y="${Number(y) + 4}" text-anchor="end" font-size="11" fill="#64748b">${fmtNum(tv)}</text>
+      `;
+    })
+    .join("");
+
+  const count = displaySeries.length;
+  const stepX = innerW / Math.max(1, count);
+  const barW = count === 1 ? Math.min(84, innerW * 0.14) : Math.max(8, Math.min(42, stepX * 0.56));
+  const selectableItems = getPeriodBucket().items || {};
+
+  const barsSvg = [];
+  const linePts = [];
+  const xLabelsSvg = [];
+  const labelStride = count <= 10 ? 1 : Math.ceil(count / 8);
+
+  displaySeries.forEach((pt, idx) => {
+    const val = Number(pt[metricKey] ?? 0);
+    const cx = count === 1 ? pad.left + innerW / 2 : pad.left + stepX * idx + stepX / 2;
+    const x = cx - barW / 2;
+    const y = yPos(val);
+    const h = Math.max(2, pad.top + innerH - y);
+    const isActive = pt.period === activePeriod.period;
+    const isSelectable = Boolean(selectableItems[pt.period]);
+    const fill = isActive ? "#1e3a5f" : "#cbd5e1";
+
+    linePts.push({ x: cx, y, val, pt });
+
+    const tooltip = `${pt.label} (${pt.days_count}일 누적) · ${meta.label}: ${fmtNum(val)}${meta.unit} · 대표주제: ${pt.top_topic || "—"}`;
+    const dataAttr = isSelectable ? `data-select-period="${escapeHtml(pt.period)}" class="chart-bar-hit"` : "";
+
+    barsSvg.push(`
+      <g ${dataAttr}>
+        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${fill}">
+          <title>${escapeHtml(tooltip)}</title>
+        </rect>
+        ${
+          count <= 12 || isActive
+            ? `<text x="${cx.toFixed(1)}" y="${Math.max(14, y - 6).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="${isActive ? "700" : "500"}" fill="${isActive ? "#1e3a5f" : "#64748b"}">${fmtNum(val)}${meta.unit}</text>`
+            : ""
+        }
+      </g>
+    `);
+
+    if (idx % labelStride === 0 || idx === count - 1) {
+      const shortLabel = state.granularity === "daily" ? pt.period.slice(5) : pt.period;
+      xLabelsSvg.push(
+        `<text x="${cx.toFixed(1)}" y="${height - 12}" text-anchor="middle" font-size="11" fill="${isActive ? "#0f172a" : "#64748b"}" font-weight="${isActive ? "700" : "400"}">${escapeHtml(shortLabel)}</text>`
+      );
+    }
+  });
+
+  const trendLineSvg =
+    linePts.length >= 2
+      ? `<polyline fill="none" stroke="#0f766e" stroke-width="2" points="${linePts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}" />` +
+        linePts
+          .map(
+            (p) =>
+              `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="#0f766e" stroke="#ffffff" stroke-width="1.5"><title>${escapeHtml(p.pt.label)}: ${fmtNum(p.val)}${meta.unit}</title></circle>`
+          )
+          .join("")
+      : "";
+
+  const singleNote =
+    count === 1
+      ? `<div class="stats-single-note">현재 <strong>${escapeHtml(displaySeries[0].label)}</strong> 1개 기간 데이터가 누적되어 있습니다. 매일 07:00 KST 스냅샷이 쌓이면 2개 기간 이상부터 자동으로 막대·추이선 비교 차트로 확장됩니다.</div>`
+      : "";
+
+  box.innerHTML = `
+    <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="${escapeHtml(meta.label)} 기간별 추이 차트">
+      ${gridSvg}
+      ${barsSvg.join("")}
+      ${trendLineSvg}
+      ${xLabelsSvg.join("")}
+    </svg>
+    ${singleNote}
+  `;
+}
+
+function renderShareBar(pct, alt = false) {
+  const w = Math.max(0, Math.min(100, Number(pct || 0)));
+  return `
+    <div class="share-cell">
+      <span class="share-pct">${fmtPct(pct)}</span>
+      <div class="share-bar-track"><div class="share-bar-fill ${alt ? "share-bar-fill-alt" : ""}" style="width:${w}%"></div></div>
+    </div>
+  `;
+}
+
+function renderTopicStatsTable(topicStats) {
+  $("stats-topic-count").textContent = `총 ${fmtNum(topicStats.length)}개 주제`;
+  const tbody = $("topic-stats-tbody");
+  if (!topicStats.length) {
+    tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state"><strong>주제별 통계 데이터가 없습니다.</strong></div></td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = topicStats
+    .map(
+      (t) => `
+      <tr class="clickable-row" data-filter-topic="${escapeHtml(t.topic)}" title="클릭하여 '${escapeHtml(t.topic)}' 도서 랭킹 보기">
+        <td><strong>${escapeHtml(t.topic)}</strong></td>
+        <td class="num-col">${fmtNum(t.book_count)}권</td>
+        <td class="share-col">${renderShareBar(t.book_share_pct, false)}</td>
+        <td class="num-col">${fmtNum(Number(t.total_score).toFixed(1))}</td>
+        <td class="share-col">${renderShareBar(t.score_share_pct, true)}</td>
+        <td><span class="book-title" style="font-size:13px">${escapeHtml(t.top_book || "—")}</span></td>
+        <td class="book-meta" style="margin-top:0">${escapeHtml(t.top_publisher || "—")}</td>
+        <td class="num-col" style="font-weight:600;color:var(--navy)">${t.max_yes24_sales !== null && t.max_yes24_sales !== undefined ? fmtNum(t.max_yes24_sales) : "—"}</td>
+      </tr>`
+    )
+    .join("");
+}
+
+function renderPublisherStatsTable(pubStats) {
+  $("stats-pub-count").textContent = `상위 ${fmtNum(pubStats.length)}개 출판사`;
+  const tbody = $("publisher-stats-tbody");
+  const moreWrap = $("publisher-stats-more");
+
+  if (!pubStats.length) {
+    tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><strong>출판사별 통계 데이터가 없습니다.</strong></div></td></tr>`;
+    moreWrap.innerHTML = "";
+    return;
+  }
+
+  const visible = state.showAllPublishers ? pubStats : pubStats.slice(0, PUB_STATS_PREVIEW);
+  tbody.innerHTML = visible
+    .map(
+      (p, i) => `
+      <tr class="clickable-row" data-filter-publisher="${escapeHtml(p.publisher)}" title="클릭하여 '${escapeHtml(p.publisher)}' 도서 랭킹 보기">
+        <td class="col-rank"><span class="${i < 5 ? "rank-num rank-top" : "rank-num"}">${i + 1}</span></td>
+        <td><strong>${escapeHtml(p.publisher)}</strong></td>
+        <td class="num-col">${fmtNum(p.book_count)}권</td>
+        <td class="share-col">${renderShareBar(p.book_share_pct, false)}</td>
+        <td class="num-col">${fmtNum(Number(p.total_score).toFixed(1))}</td>
+        <td class="num-col">${fmtPct(p.score_share_pct)}</td>
+        <td><span class="book-title" style="font-size:13px">${escapeHtml(p.top_book || "—")}</span></td>
+      </tr>`
+    )
+    .join("");
+
+  if (pubStats.length > PUB_STATS_PREVIEW) {
+    moreWrap.innerHTML = `<button type="button" id="toggle-pub-more-btn" class="outline-btn">${
+      state.showAllPublishers
+        ? `상위 ${PUB_STATS_PREVIEW}개만 보기`
+        : `출판사 전체 보기 (${pubStats.length}개)`
+    }</button>`;
+    $("toggle-pub-more-btn").onclick = () => {
+      state.showAllPublishers = !state.showAllPublishers;
+      renderPublisherStatsTable(pubStats);
+    };
+  } else {
+    moreWrap.innerHTML = "";
+  }
+}
+
+/* Tab 4: Raw Store Rankings */
 function renderRawTab() {
+  const d = state.data;
+  const period = getActivePeriod();
+  const noteEl = $("raw-period-note");
+  const isLatestDaily = state.granularity === "daily" && period && period.period === d.date_kst;
+  if (!isLatestDaily) {
+    noteEl.hidden = false;
+    noteEl.innerHTML = `<strong>최신 원본 기준 (${escapeHtml(d.date_kst)})</strong> — 서점별 원본 Top 200 목록은 최신 수집일 기준 데이터를 표시합니다. 기간별 통합 순위와 통계는 <strong>3사 통합 랭킹</strong> 및 <strong>기간별 통계</strong> 탭에서 확인하세요.`;
+  } else {
+    noteEl.hidden = true;
+  }
+
   const store = state.rawStore;
-  const list = (state.data.raw && state.data.raw[store]) || [];
+  const list = (d.raw && d.raw[store]) || [];
   const q = state.search.trim().toLowerCase();
   const filtered = list.filter((b) => {
     if (state.publisher && b.publisher !== state.publisher) return false;
@@ -511,7 +992,7 @@ function renderRawTab() {
       <th>도서명 · 저자</th>
       <th>출판사</th>
       <th>출간일</th>
-      <th style="text-align:right">${metricHead}</th>
+      <th class="num-col">${metricHead}</th>
       <th style="width:76px;text-align:center">링크</th>
     </tr>
   `;
@@ -539,7 +1020,7 @@ function renderRawTab() {
               </td>
               <td>${escapeHtml(b.publisher || "—")}</td>
               <td style="white-space:nowrap">${escapeHtml(b.pub_date || "—")}</td>
-              <td style="text-align:right;font-weight:600">${metric}</td>
+              <td class="num-col" style="font-weight:600">${metric}</td>
               <td style="text-align:center">${link}</td>
             </tr>
           `;
@@ -548,8 +1029,14 @@ function renderRawTab() {
     : `<tr><td colspan="6"><div class="empty-state"><strong>수집된 데이터가 없거나 검색 결과가 없습니다.</strong></div></td></tr>`;
 }
 
-/* Tab 4: Watchlist */
+/* Tab 5: Watchlist */
 function renderWatchlistTab() {
+  const period = getActivePeriod();
+  if (!period) return;
+  const isMultiDay = state.granularity !== "daily";
+
+  $("watchlist-section-title").textContent = `자사·관심 도서 모니터링 · ${period.label}`;
+
   const cfg = state.data.watchlist_config || { publishers: [], titles: [], isbns: [] };
   const ruleChips = [];
   (cfg.publishers || []).forEach((p) => ruleChips.push(`<span class="rule-chip">출판사: ${escapeHtml(p)}</span>`));
@@ -562,13 +1049,13 @@ function renderWatchlistTab() {
     ? ruleChips.join("")
     : `<span class="meta-label">등록된 Watchlist 규칙이 없습니다.</span>`;
 
-  const watched = (state.data.unified || []).filter((b) => b.is_watched);
+  const watched = (period.rankings || []).filter((b) => b.is_watched);
   const container = $("watchlist-content");
 
   if (!watched.length) {
     container.innerHTML = `
       <div class="empty-state">
-        <strong>오늘(${escapeHtml(state.data.date_kst)}) 3사 IT Top 200 내 매칭된 자사·관심 도서가 없습니다.</strong>
+        <strong>${escapeHtml(period.label)} 3사 IT Top 200 내 매칭된 자사·관심 도서가 없습니다.</strong>
         설정한 출판사/도서가 IT 베스트셀러 200위권에 진입하면 자동으로 이 탭에 고정 표시됩니다.
       </div>
     `;
@@ -582,6 +1069,7 @@ function renderWatchlistTab() {
           <tr>
             <th class="col-rank">통합순위</th>
             <th class="col-delta">변동</th>
+            ${isMultiDay ? `<th class="col-period-days">진입일수<span class="th-sub">평균 · 최고순위</span></th>` : ""}
             <th>도서 정보 · 매칭 사유</th>
             <th class="col-store">YES24</th>
             <th class="col-store">교보문고</th>
@@ -594,8 +1082,13 @@ function renderWatchlistTab() {
             .map(
               (b) => `
             <tr class="clickable-row is-watched-row" data-book-id="${escapeHtml(b.id)}">
-              <td class="col-rank"><span class="rank-num rank-top">${b.unified_rank}</span></td>
+              <td class="col-rank"><span class="rank-num rank-top">${getBookRank(b)}</span></td>
               <td class="col-delta">${renderDeltaBadge(b.delta_rank, b.is_new)}</td>
+              ${
+                isMultiDay
+                  ? `<td class="col-period-days"><span class="period-days-main">${b.days_in_period}/${period.days_count}일</span><span class="store-cell-sub">평균 ${b.avg_rank !== null && b.avg_rank !== undefined ? Number(b.avg_rank).toFixed(1) : "—"} · 최고 ${b.best_rank ? `${b.best_rank}위` : "—"}</span></td>`
+                  : ""
+              }
               <td>
                 <div class="book-title-line">
                   <span class="book-title">${escapeHtml(b.title)}</span>
@@ -606,7 +1099,7 @@ function renderWatchlistTab() {
               <td class="col-store">${b.yes24_rank ? `${b.yes24_rank}위 (${fmtNum(b.yes24_sales)})` : "—"}</td>
               <td class="col-store">${b.kyobo_rank ? `${b.kyobo_rank}위` : "—"}</td>
               <td class="col-store">${b.aladin_rank ? `${b.aladin_rank}위 (${fmtNum(b.aladin_sales_point)})` : "—"}</td>
-              <td class="col-score"><strong>${Number(b.composite_score).toFixed(1)}</strong></td>
+              <td class="col-score"><strong>${Number(getBookScore(b)).toFixed(1)}</strong></td>
             </tr>`
             )
             .join("")}
@@ -625,31 +1118,59 @@ function renderActiveTab() {
 
   $("panel-unified").hidden = state.activeTab !== "unified";
   $("panel-movers").hidden = state.activeTab !== "movers";
+  $("panel-stats").hidden = state.activeTab !== "stats";
   $("panel-raw").hidden = state.activeTab !== "raw";
   $("panel-watchlist").hidden = state.activeTab !== "watchlist";
 
-  // Show filter bar on unified, movers, and raw (hide overlap/topic on raw where not applicable)
-  $("filter-bar").hidden = state.activeTab === "watchlist";
+  $("filter-bar").hidden = state.activeTab === "watchlist" || state.activeTab === "stats";
   $("overlap-select").hidden = state.activeTab === "raw";
   $("topic-pills").hidden = state.activeTab === "raw";
 
   if (state.activeTab === "unified") renderUnifiedTab();
   else if (state.activeTab === "movers") renderMoversTab();
+  else if (state.activeTab === "stats") renderStatsTab();
   else if (state.activeTab === "raw") renderRawTab();
   else if (state.activeTab === "watchlist") renderWatchlistTab();
 }
 
 /* Detail Modal & Minimal SVG Trend Chart */
-function openBookModal(bookId) {
-  const book = (state.data.unified || []).find((b) => b.id === bookId);
-  if (!book) return;
+function findBookForModal(bookId) {
+  const period = getActivePeriod();
+  if (period) {
+    const found =
+      (period.rankings || []).find((b) => b.id === bookId) ||
+      (period.rising || []).find((b) => b.id === bookId) ||
+      (period.new_entries || []).find((b) => b.id === bookId);
+    if (found) return found;
+  }
+  return (state.data.unified || []).find((b) => b.id === bookId) || null;
+}
 
+function findBookTrend(bookId) {
+  const todayBook = (state.data.unified || []).find((b) => b.id === bookId);
+  if (todayBook && Array.isArray(todayBook.trend)) return todayBook.trend;
+  if (state.data.book_trends && Array.isArray(state.data.book_trends[bookId])) {
+    return state.data.book_trends[bookId];
+  }
+  return [];
+}
+
+function openBookModal(bookId) {
+  const book = findBookForModal(bookId);
+  if (!book) return;
+  const period = getActivePeriod();
+
+  const rank = getBookRank(book);
+  const score = getBookScore(book);
   const badges = [];
-  badges.push(`<span class="mini-tag" style="background:var(--navy);color:#fff;border-color:var(--navy)">통합 ${book.unified_rank}위 · ${Number(book.composite_score).toFixed(1)}점</span>`);
+  badges.push(`<span class="mini-tag" style="background:var(--navy);color:#fff;border-color:var(--navy)">${escapeHtml(period ? period.label : "")} · 통합 ${rank}위 · ${Number(score).toFixed(1)}점</span>`);
+  if (state.granularity !== "daily" && book.days_in_period) {
+    badges.push(`<span class="mini-tag">진입 ${book.days_in_period}/${period?.days_count || book.days_in_period}일 · 평균 ${book.avg_rank ?? "—"} · 최고 ${book.best_rank ? `${book.best_rank}위` : "—"}</span>`);
+  }
   if (book.is_watched) {
     badges.push(`<span class="mini-tag watch-tag">${escapeHtml(book.watch_reason || "자사·관심 도서")}</span>`);
   }
-  (book.tags || []).forEach((t) => badges.push(`<span class="mini-tag">${escapeHtml(t)}</span>`));
+  getBookTopics(book).forEach((t) => badges.push(`<span class="mini-tag">${escapeHtml(t)}</span>`));
   $("modal-badges").innerHTML = badges.join("");
 
   $("modal-title").textContent = book.title;
@@ -668,7 +1189,7 @@ function openBookModal(bookId) {
     <div class="modal-store-box">
       <div class="modal-store-name">YES24 (IT모바일)</div>
       <div class="modal-store-rank">${book.yes24_rank ? `${book.yes24_rank}위` : "순위권 외"} ${renderInlineDelta(book.yes24_delta)}</div>
-      <div class="modal-store-extra">판매지수 ${book.yes24_sales !== null ? fmtNum(book.yes24_sales) : "—"} ${renderInlineDelta(book.yes24_sales_delta)}</div>
+      <div class="modal-store-extra">판매지수 ${book.yes24_sales !== null && book.yes24_sales !== undefined ? fmtNum(book.yes24_sales) : "—"} ${renderInlineDelta(book.yes24_sales_delta)}</div>
     </div>
     <div class="modal-store-box">
       <div class="modal-store-name">교보문고 (컴퓨터/IT)</div>
@@ -678,16 +1199,17 @@ function openBookModal(bookId) {
     <div class="modal-store-box">
       <div class="modal-store-name">알라딘 (컴퓨터/모바일)</div>
       <div class="modal-store-rank">${book.aladin_rank ? `${book.aladin_rank}위` : "순위권 외"} ${renderInlineDelta(book.aladin_delta)}</div>
-      <div class="modal-store-extra">세일즈포인트 ${book.aladin_sales_point !== null ? fmtNum(book.aladin_sales_point) : "—"} ${renderInlineDelta(book.aladin_sales_delta)}</div>
+      <div class="modal-store-extra">세일즈포인트 ${book.aladin_sales_point !== null && book.aladin_sales_point !== undefined ? fmtNum(book.aladin_sales_point) : "—"} ${renderInlineDelta(book.aladin_sales_delta)}</div>
     </div>
   `;
 
-  renderTrendChart(book.trend || []);
+  renderTrendChart(findBookTrend(book.id));
 
+  const linksObj = getBookLinks(book);
   const links = [];
-  if (book.yes24_url) links.push(`<a class="ext-link" href="${escapeHtml(book.yes24_url)}" target="_blank" rel="noopener noreferrer">YES24 상품 페이지 ↗</a>`);
-  if (book.kyobo_url) links.push(`<a class="ext-link" href="${escapeHtml(book.kyobo_url)}" target="_blank" rel="noopener noreferrer">교보문고 상품 페이지 ↗</a>`);
-  if (book.aladin_url) links.push(`<a class="ext-link" href="${escapeHtml(book.aladin_url)}" target="_blank" rel="noopener noreferrer">알라딘 상품 페이지 ↗</a>`);
+  if (linksObj.yes24) links.push(`<a class="ext-link" href="${escapeHtml(linksObj.yes24)}" target="_blank" rel="noopener noreferrer">YES24 상품 페이지 ↗</a>`);
+  if (linksObj.kyobo) links.push(`<a class="ext-link" href="${escapeHtml(linksObj.kyobo)}" target="_blank" rel="noopener noreferrer">교보문고 상품 페이지 ↗</a>`);
+  if (linksObj.aladin) links.push(`<a class="ext-link" href="${escapeHtml(linksObj.aladin)}" target="_blank" rel="noopener noreferrer">알라딘 상품 페이지 ↗</a>`);
   $("modal-links").innerHTML = links.join("");
 
   $("detail-modal").hidden = false;
@@ -813,6 +1335,74 @@ function bindEvents() {
 
   $("logout-btn").addEventListener("click", logout);
 
+  // Period granularity segmented toggle
+  document.querySelectorAll(".period-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextGran = btn.dataset.granularity;
+      if (!nextGran || nextGran === state.granularity) return;
+      state.granularity = nextGran;
+      state.periodKey = getPeriodBucket(nextGran).latest;
+      state.page = 1;
+      state.showAllPublishers = false;
+      syncPeriodControls();
+      refreshForActivePeriod();
+    });
+  });
+
+  // Period dropdown picker
+  $("period-select").addEventListener("change", (e) => {
+    state.periodKey = e.target.value;
+    state.page = 1;
+    state.showAllPublishers = false;
+    syncPeriodControls();
+    refreshForActivePeriod();
+  });
+
+  // Trend chart metric switcher
+  document.querySelectorAll(".metric-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.statsMetric = btn.dataset.metric;
+      renderStatsTab();
+    });
+  });
+
+  // Clicking a bar in the period trend chart switches to that period
+  $("stats-trend-chart").addEventListener("click", (e) => {
+    const hit = e.target.closest("[data-select-period]");
+    if (!hit) return;
+    const pKey = hit.dataset.selectPeriod;
+    if (!pKey || pKey === state.periodKey) return;
+    if (getPeriodBucket().items[pKey]) {
+      state.periodKey = pKey;
+      state.page = 1;
+      syncPeriodControls();
+      refreshForActivePeriod();
+    }
+  });
+
+  // Clicking a topic or publisher row in stats jumps to filtered unified tab
+  $("topic-stats-tbody").addEventListener("click", (e) => {
+    const row = e.target.closest("tr[data-filter-topic]");
+    if (!row) return;
+    state.topic = row.dataset.filterTopic || "";
+    state.publisher = "";
+    state.page = 1;
+    state.activeTab = "unified";
+    populateFilters(getActivePeriod());
+    renderActiveTab();
+  });
+
+  $("publisher-stats-tbody").addEventListener("click", (e) => {
+    const row = e.target.closest("tr[data-filter-publisher]");
+    if (!row) return;
+    state.publisher = row.dataset.filterPublisher || "";
+    state.topic = "";
+    state.page = 1;
+    state.activeTab = "unified";
+    populateFilters(getActivePeriod());
+    renderActiveTab();
+  });
+
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.activeTab = btn.dataset.tab;
@@ -855,7 +1445,7 @@ function bindEvents() {
     if (!btn) return;
     state.topic = btn.dataset.topic || "";
     state.page = 1;
-    populateFilters(state.data);
+    populateFilters(getActivePeriod());
     renderActiveTab();
   });
 
@@ -868,7 +1458,7 @@ function bindEvents() {
     $("search-input").value = "";
     $("publisher-select").value = "";
     $("overlap-select").value = "all";
-    populateFilters(state.data);
+    populateFilters(getActivePeriod());
     renderActiveTab();
   });
 
@@ -879,7 +1469,8 @@ function bindEvents() {
         state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
       } else {
         state.sortKey = key;
-        state.sortDir = key === "composite_score" || key === "delta_rank" ? "desc" : "asc";
+        state.sortDir =
+          key === "score" || key === "delta_rank" || key === "days_in_period" ? "desc" : "asc";
       }
       state.page = 1;
       renderUnifiedTab();

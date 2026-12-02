@@ -1,4 +1,4 @@
-"""Main pipeline: crawl 3 bookstores -> merge with 90-day history -> write AES-256-GCM bundles."""
+"""Main pipeline: crawl 3 bookstores -> merge with 365-day history & period rollups -> write AES-256-GCM bundles."""
 
 from __future__ import annotations
 
@@ -75,7 +75,15 @@ def main() -> int:
 
     # Log only aggregate non-sensitive metrics (NEVER log password or plaintext book contents)
     kpi = latest_payload["kpi"]
-    logging.info("Date (KST): %s | History days: %d", latest_payload["date_kst"], latest_payload["history_days_count"])
+    periods = latest_payload.get("periods") or {}
+    logging.info(
+        "Date (KST): %s | History days: %d | Periods (D/W/M): %d/%d/%d",
+        latest_payload["date_kst"],
+        latest_payload["history_days_count"],
+        len((periods.get("daily") or {}).get("order") or []),
+        len((periods.get("weekly") or {}).get("order") or []),
+        len((periods.get("monthly") or {}).get("order") or []),
+    )
     for store_name, st in crawl_result["status"].items():
         logging.info(
             "Store %-6s | ok=%s | count=%3d | elapsed=%.2fs | err=%s",

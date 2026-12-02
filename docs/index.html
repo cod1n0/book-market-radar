@@ -21,7 +21,7 @@
       <div class="gate-kicker">BOOK MARKET RADAR · PRIVATE</div>
       <h1 id="gate-title" class="gate-title">IT 도서 3사 판매지수 대시보드</h1>
       <p class="gate-desc">
-        YES24 · 교보문고 · 알라딘 컴퓨터/IT 분야 일일 베스트셀러 및 판매지수 데이터를 브라우저에서 직접 복호화해 열람합니다.
+        YES24 · 교보문고 · 알라딘 컴퓨터/IT 분야 일별·주별·월별 베스트셀러 및 판매지수 데이터를 브라우저에서 직접 복호화해 열람합니다.
       </p>
 
       <form id="unlock-form" class="gate-form" novalidate>
@@ -60,7 +60,7 @@
         </div>
         <div class="topbar-meta">
           <div class="date-meta">
-            <span class="meta-label">기준일 (KST)</span>
+            <span class="meta-label">최신 수집 (KST)</span>
             <strong id="meta-date" class="meta-value">—</strong>
             <span id="meta-fetched" class="meta-sub"></span>
           </div>
@@ -71,6 +71,23 @@
     </header>
 
     <main class="container main-content">
+      <!-- Period Control Bar -->
+      <section id="period-bar" class="period-bar" aria-label="집계 기간 선택">
+        <div class="period-bar-left">
+          <span class="period-bar-label">집계 단위</span>
+          <div class="period-switcher" role="group" aria-label="일별 주별 월별 전환">
+            <button type="button" class="period-seg-btn is-active" data-granularity="daily" aria-pressed="true">일별</button>
+            <button type="button" class="period-seg-btn" data-granularity="weekly" aria-pressed="false">주별</button>
+            <button type="button" class="period-seg-btn" data-granularity="monthly" aria-pressed="false">월별</button>
+          </div>
+        </div>
+        <div class="period-bar-right">
+          <label for="period-select" class="period-bar-label">기준 기간</label>
+          <select id="period-select" class="select-input period-select" aria-label="기간 선택"></select>
+          <span id="period-badge" class="period-badge">—</span>
+        </div>
+      </section>
+
       <!-- KPI Strip -->
       <section class="kpi-grid" aria-label="주요 지표">
         <article class="kpi-card">
@@ -84,7 +101,7 @@
           <span id="kpi-overlap-sub" class="kpi-sub">2사 이상 —</span>
         </article>
         <article class="kpi-card">
-          <span id="kpi-top-label" class="kpi-label">오늘의 주목 도서</span>
+          <span id="kpi-top-label" class="kpi-label">주목 도서</span>
           <strong id="kpi-top-title" class="kpi-value kpi-value-text">—</strong>
           <span id="kpi-top-sub" class="kpi-sub">—</span>
         </article>
@@ -108,6 +125,9 @@
         <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="movers">
           급상승 &amp; 신규 진입
         </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="stats">
+          기간별 통계
+        </button>
         <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="raw">
           서점별 원본 랭킹
         </button>
@@ -116,7 +136,7 @@
         </button>
       </nav>
 
-      <!-- Search & Filter Bar (shared across Unified & Movers/Raw where relevant) -->
+      <!-- Search & Filter Bar -->
       <section id="filter-bar" class="filter-bar" aria-label="검색 및 필터">
         <div class="filter-controls">
           <input
@@ -143,8 +163,8 @@
       <section id="panel-unified" class="tab-panel" role="tabpanel">
         <div class="panel-header">
           <div>
-            <h2 class="section-title">3사 통합 IT 베스트셀러 랭킹</h2>
-            <p class="section-desc">
+            <h2 id="unified-section-title" class="section-title">3사 통합 IT 베스트셀러 랭킹</h2>
+            <p id="unified-section-desc" class="section-desc">
               각 서점 순위 점수(1~200위)와 다중 서점 교차 진입 가산점을 합산해 100점 만점으로 산출합니다. 행을 클릭하면 상세 추이를 볼 수 있습니다.
             </p>
           </div>
@@ -154,13 +174,14 @@
           <table class="data-table" id="unified-table">
             <thead>
               <tr>
-                <th class="col-rank sortable" data-sort="unified_rank">통합순위</th>
+                <th class="col-rank sortable" data-sort="rank">통합순위</th>
                 <th class="col-delta sortable" data-sort="delta_rank">변동</th>
+                <th class="col-period-days sortable" id="th-period-days" data-sort="days_in_period" hidden>진입일수<span class="th-sub">평균 · 최고순위</span></th>
                 <th class="col-book sortable" data-sort="title">도서 정보</th>
                 <th class="col-store sortable" data-sort="yes24_rank">YES24<span class="th-sub">순위 · 판매지수</span></th>
                 <th class="col-store sortable" data-sort="kyobo_rank">교보문고<span class="th-sub">순위 · 평점</span></th>
                 <th class="col-store sortable" data-sort="aladin_rank">알라딘<span class="th-sub">순위 · 세일즈P</span></th>
-                <th class="col-score sortable" data-sort="composite_score">통합점수</th>
+                <th class="col-score sortable" data-sort="score">통합점수</th>
               </tr>
             </thead>
             <tbody id="unified-tbody"></tbody>
@@ -205,8 +226,93 @@
         </div>
       </section>
 
-      <!-- TAB 3: Store Raw Rankings -->
+      <!-- TAB 3: Period Statistics (Trend · Topics · Publishers) -->
+      <section id="panel-stats" class="tab-panel" role="tabpanel" hidden>
+        <!-- Trend Chart Card -->
+        <div class="stats-section">
+          <div class="panel-header">
+            <div>
+              <h2 id="stats-trend-title" class="section-title">기간별 추이</h2>
+              <p id="stats-trend-desc" class="section-desc">
+                일별·주별·월별 누적 스냅샷에 따른 시장 지표 변화를 확인합니다. 막대를 클릭하면 해당 기간으로 전환됩니다.
+              </p>
+            </div>
+            <div class="metric-switcher" role="group" aria-label="추이 지표 선택">
+              <button type="button" class="metric-seg-btn is-active" data-metric="avg_yes24_sales">평균 판매지수</button>
+              <button type="button" class="metric-seg-btn" data-metric="total_books">통합 도서 수</button>
+              <button type="button" class="metric-seg-btn" data-metric="overlap3_count">3사 교차 권수</button>
+            </div>
+          </div>
+          <div class="stats-chart-card">
+            <div id="stats-trend-chart" class="stats-chart-box"></div>
+            <div id="stats-trend-summary" class="stats-summary-strip"></div>
+          </div>
+        </div>
+
+        <!-- Topic Market Share Table -->
+        <div class="stats-section">
+          <div class="panel-header">
+            <div>
+              <h2 id="stats-topic-title" class="section-title">세부 주제별 시장 현황</h2>
+              <p class="section-desc">
+                선택한 기간의 세부 주제별 도서 수, 점수 점유율 및 대표 도서 현황입니다. 행을 클릭하면 해당 주제로 필터링된 랭킹을 봅니다.
+              </p>
+            </div>
+            <div id="stats-topic-count" class="result-count"></div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="topic-stats-table">
+              <thead>
+                <tr>
+                  <th>세부 주제</th>
+                  <th class="num-col">도서 수</th>
+                  <th class="share-col">도서 비율</th>
+                  <th class="num-col">주제 점수</th>
+                  <th class="share-col">점수 비율</th>
+                  <th>대표 도서</th>
+                  <th>출판사</th>
+                  <th class="num-col">최고 판매지수</th>
+                </tr>
+              </thead>
+              <tbody id="topic-stats-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Publisher Market Share Table -->
+        <div class="stats-section">
+          <div class="panel-header">
+            <div>
+              <h2 id="stats-pub-title" class="section-title">출판사별 시장 점유율</h2>
+              <p class="section-desc">
+                선택한 기간 기준 상위 출판사의 진입 권수 및 통합 점수 점유율입니다. 행을 클릭하면 해당 출판사 도서만 모아 봅니다.
+              </p>
+            </div>
+            <div id="stats-pub-count" class="result-count"></div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="publisher-stats-table">
+              <thead>
+                <tr>
+                  <th class="col-rank">순위</th>
+                  <th>출판사</th>
+                  <th class="num-col">진입 권수</th>
+                  <th class="share-col">도서 비율</th>
+                  <th class="num-col">통합 점수</th>
+                  <th class="num-col">점수 비율</th>
+                  <th>대표 도서</th>
+                </tr>
+              </thead>
+              <tbody id="publisher-stats-tbody"></tbody>
+            </table>
+          </div>
+          <div id="publisher-stats-more" class="stats-more-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: Store Raw Rankings -->
       <section id="panel-raw" class="tab-panel" role="tabpanel" hidden>
+        <div id="raw-period-note" class="notice-banner" hidden></div>
         <div class="panel-header">
           <div class="store-switcher" role="group" aria-label="서점 선택">
             <button type="button" class="seg-btn is-active" data-store="yes24">YES24 (IT모바일)</button>
@@ -223,13 +329,13 @@
         </div>
       </section>
 
-      <!-- TAB 4: Watchlist -->
+      <!-- TAB 5: Watchlist -->
       <section id="panel-watchlist" class="tab-panel" role="tabpanel" hidden>
         <div class="panel-header">
           <div>
-            <h2 class="section-title">자사·관심 도서 모니터링 (Watchlist)</h2>
+            <h2 id="watchlist-section-title" class="section-title">자사·관심 도서 모니터링 (Watchlist)</h2>
             <p class="section-desc">
-              <code>config/watchlist.json</code>에 등록된 출판사·도서명·ISBN 기준으로 3사 IT 베스트셀러 진입 현황을 추적합니다.
+              <code>config/watchlist.json</code>에 등록된 출판사·도서명·ISBN 기준으로 선택한 기간의 3사 IT 베스트셀러 진입 현황을 추적합니다.
             </p>
           </div>
         </div>
@@ -263,7 +369,7 @@
 
       <div class="modal-chart-section">
         <div class="chart-header">
-          <h3 class="chart-title">일자별 추이 (최근 90일 누적)</h3>
+          <h3 class="chart-title">일자별 추이 (최대 365일 누적)</h3>
           <div id="chart-legend" class="chart-legend"></div>
         </div>
         <div id="modal-chart" class="chart-box"></div>
