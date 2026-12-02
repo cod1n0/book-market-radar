@@ -16,7 +16,11 @@ YES24 · 교보문고 · 알라딘 컴퓨터/IT 분야 베스트셀러 및 판�
 
 - 평문 도서 데이터, CSV, 비밀번호는 절대 저장소에 커밋하지 않습니다.
 - 비밀번호는 GitHub Actions Secret(`DASHBOARD_PASSWORD`)에만 저장합니다.
-- 비밀번호 변경 시 `DASHBOARD_PASSWORD` Secret을 업데이트하고 워크플로우를 재실행합니다(기존 히스토리 재암호화가 필요하면 로컬에서 이전 비밀번호로 복호화 후 새 비밀번호로 재암호화).
+- 비밀번호 변경 절차 (기존 데이터는 이전 비밀번호로 암호화되어 있으므로 재암호화가 필요합니다)
+  1. `DASHBOARD_PASSWORD` Secret을 새 비밀번호로 바꾸고, 이전 비밀번호를 임시 Secret `OLD_DASHBOARD_PASSWORD`로 추가합니다.
+  2. Actions에서 **Re-encrypt bundles with new password** 워크플로우를 수동 실행합니다.
+  3. 성공하면 `OLD_DASHBOARD_PASSWORD` Secret을 삭제합니다.
+  - 재암호화 없이 수집 워크플로우를 돌리면 히스토리를 지키기 위해 크롤링 전에 실패합니다.
 
 ## 로컬 테스트
 
