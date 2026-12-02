@@ -2,7 +2,7 @@ name: Daily 3-Bookstore IT Crawl
 
 on:
   schedule:
-    - cron: "0 22 * * *" # Daily 07:00 KST
+    - cron: "43 21 * * *" # Daily 06:43 KST (off the hour to avoid GitHub schedule congestion)
   workflow_dispatch:
 
 permissions:

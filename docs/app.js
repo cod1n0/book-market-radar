@@ -875,7 +875,7 @@ function renderMatrixRankingTable(period) {
   const hintEl = $("matrix-hint-banner");
   if (visiblePeriods.length <= 1) {
     hintEl.hidden = false;
-    hintEl.innerHTML = `<strong>${escapeHtml(granLabel)} 1개 기간 누적 중 (${escapeHtml(period.label)})</strong> — 매일 07:00 KST 스냅샷이 쌓이면 이전 ${escapeHtml(granLabel)} 순위·판매지수 열과 추이 그래프가 자동으로 옆으로 펼쳐지며, 원하는 기간 열을 클릭해 해당 기간 1위 기준으로 정렬할 수 있습니다.`;
+    hintEl.innerHTML = `<strong>${escapeHtml(granLabel)} 1개 기간 누적 중 (${escapeHtml(period.label)})</strong> — 매일 06:43 KST 스냅샷이 쌓이면 이전 ${escapeHtml(granLabel)} 순위·판매지수 열과 추이 그래프가 자동으로 옆으로 펼쳐지며, 원하는 기간 열을 클릭해 해당 기간 1위 기준으로 정렬할 수 있습니다.`;
   } else {
     hintEl.hidden = true;
   }
@@ -1369,7 +1369,7 @@ function renderPeriodTrendChart(series, activePeriod) {
 
   const singleNote =
     count === 1
-      ? `<div class="stats-single-note">현재 <strong>${escapeHtml(displaySeries[0].label)}</strong> 1개 기간 데이터가 누적되어 있습니다. 매일 07:00 KST 스냅샷이 쌓이면 2개 기간 이상부터 자동으로 막대·추이선 비교 차트로 확장됩니다.</div>`
+      ? `<div class="stats-single-note">현재 <strong>${escapeHtml(displaySeries[0].label)}</strong> 1개 기간 데이터가 누적되어 있습니다. 매일 06:43 KST 스냅샷이 쌓이면 2개 기간 이상부터 자동으로 막대·추이선 비교 차트로 확장됩니다.</div>`
       : "";
 
   box.innerHTML = `

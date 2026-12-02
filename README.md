@@ -10,7 +10,7 @@
 - `scripts/run_pipeline.py`: 크롤링 → 집계 → 암호화 번들(`docs/data/latest.enc.json`, `docs/data/history.enc.json`) 생성 엔트리포인트. 기존 히스토리를 복호화하지 못하면 크롤링 전에 실패하고 아무것도 덮어쓰지 않음. `latest.enc.json`은 기간별 중복 도서 정보를 `catalog`로 분리한 압축 형식으로 저장
 - `config/watchlist.json`: 자사·관심 출판사/도서/ISBN 추적 규칙
 - `docs/`: GitHub Pages 정적 대시보드 (Web Crypto API 클라이언트 복호화)
-- `.github/workflows/daily-crawl.yml`: 매일 07:00 KST(`0 22 * * *` UTC) 자동 수집 및 갱신
+- `.github/workflows/daily-crawl.yml`: 매일 06:43 KST(`43 21 * * *` UTC) 자동 수집 및 갱신
 
 ## 보안 원칙
 
