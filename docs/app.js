@@ -23,10 +23,27 @@ const METRIC_META = {
   overlap3_count: { label: "3사 교차 진입 권수", unit: "권", short: "3사 교차 권수" },
 };
 
+const MATRIX_RANK_METRICS = [
+  { key: "rank", label: "3사 통합 순위" },
+  { key: "yes24_rank", label: "YES24 순위" },
+  { key: "kyobo_rank", label: "교보문고 순위" },
+  { key: "aladin_rank", label: "알라딘 순위" },
+];
+
+const MATRIX_SALES_METRICS = [
+  { key: "yes24_sales", label: "YES24 판매지수" },
+  { key: "aladin_sales_point", label: "알라딘 세일즈포인트" },
+];
+
 const state = {
   data: null,
   granularity: "daily",
   periodKey: null,
+  rankingView: "standard",
+  userPickedRankingView: false,
+  matrixRankMetric: "rank",
+  matrixSalesMetric: "yes24_sales",
+  matrixWindow: "12",
   statsMetric: "avg_yes24_sales",
   showAllPublishers: false,
   activeTab: "unified",
@@ -486,16 +503,163 @@ function renderInlineDelta(delta, suffix = "") {
   return `<span class="store-cell-delta" style="color:var(--down)">▼${fmtNum(Math.abs(delta))}${suffix}</span>`;
 }
 
-/* Tab 1: Unified Ranking */
+function formatShortPeriodHeader(granularity, pObj) {
+  if (!pObj) return { main: "—", sub: "" };
+  if (granularity === "daily") {
+    return { main: pObj.period.slice(5).replace("-", "/"), sub: pObj.period.slice(0, 4) };
+  }
+  if (granularity === "weekly") {
+    const m = pObj.label.match(/\(([^)]+)\)/);
+    return { main: pObj.period.replace(/^\d{4}-/, ""), sub: m ? m[1] : `${pObj.days_count}일` };
+  }
+  return { main: pObj.period, sub: `${pObj.days_count}일` };
+}
+
+function getVisibleMatrixPeriods(granularity = state.granularity, selectedKey = state.periodKey) {
+  const bucket = getPeriodBucket(granularity);
+  const allOrder = bucket.order || [];
+  if (!allOrder.length) return [];
+  if (state.matrixWindow === "all") return [...allOrder];
+  const limit = Number(state.matrixWindow) || 12;
+  if (allOrder.length <= limit) return [...allOrder];
+
+  const selIdx = allOrder.indexOf(selectedKey);
+  if (selIdx < 0 || selIdx >= allOrder.length - 1) {
+    return allOrder.slice(-limit);
+  }
+  // Keep selected period visible, preferring historical context before it
+  let end = Math.min(allOrder.length, Math.max(limit, selIdx + 2));
+  let start = Math.max(0, end - limit);
+  return allOrder.slice(start, end);
+}
+
+function buildMatrixLookup(granularity, periodKeys) {
+  const bucket = getPeriodBucket(granularity);
+  const lookup = new Map();
+  periodKeys.forEach((pKey) => {
+    const pObj = bucket.items[pKey];
+    const map = new Map();
+    if (pObj && Array.isArray(pObj.rankings)) {
+      pObj.rankings.forEach((r) => map.set(r.id, r));
+    }
+    lookup.set(pKey, map);
+  });
+  return lookup;
+}
+
+function renderInlineSparkline(points, { invert = true, color = "#1e3a5f", unit = "위" } = {}) {
+  // points: [{ label, value: number|null, isActive: boolean }]
+  const valid = points.filter((p) => p.value !== null && p.value !== undefined);
+  if (!valid.length) {
+    return `<span class="cell-empty">—</span>`;
+  }
+
+  const w = 78;
+  const h = 24;
+  const padX = 6;
+  const padY = 4;
+  const innerW = w - padX * 2;
+  const innerH = h - padY * 2;
+
+  const vals = valid.map((p) => p.value);
+  const minV = Math.min(...vals);
+  const maxV = Math.max(...vals);
+  const span = Math.max(1, maxV - minV);
+
+  const tooltip = points
+    .map((p) => `${p.label}: ${p.value !== null && p.value !== undefined ? `${fmtNum(p.value)}${unit}` : "순위 외"}`)
+    .join(" → ");
+
+  if (valid.length === 1) {
+    const cx = w / 2;
+    const cy = h / 2;
+    return `
+      <svg class="sparkline-svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${escapeHtml(tooltip)}">
+        <line x1="${padX}" y1="${cy}" x2="${w - padX}" y2="${cy}" stroke="#e2e8f0" stroke-dasharray="2,2" />
+        <circle cx="${cx}" cy="${cy}" r="3" fill="${color}" />
+        <title>${escapeHtml(tooltip)}</title>
+      </svg>
+    `;
+  }
+
+  const coords = [];
+  const total = points.length;
+  points.forEach((p, idx) => {
+    if (p.value === null || p.value === undefined) return;
+    const x = padX + (idx / Math.max(1, total - 1)) * innerW;
+    let norm = (p.value - minV) / span;
+    if (maxV === minV) norm = 0.5;
+    const y = invert
+      ? padY + norm * innerH
+      : padY + (1 - norm) * innerH;
+    coords.push({ x, y, isActive: p.isActive, label: p.label, value: p.value });
+  });
+
+  const polyline =
+    coords.length >= 2
+      ? `<polyline fill="none" stroke="${color}" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" points="${coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ")}" />`
+      : "";
+  const dots = coords
+    .map((c) =>
+      c.isActive
+        ? `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3.2" fill="${color}" stroke="#ffffff" stroke-width="1.2" />`
+        : `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="1.8" fill="${color}" opacity="0.65" />`
+    )
+    .join("");
+
+  return `
+    <svg class="sparkline-svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${escapeHtml(tooltip)}">
+      ${polyline}
+      ${dots}
+      <title>${escapeHtml(tooltip)}</title>
+    </svg>
+  `;
+}
+
+/* Tab 1: Unified Ranking & Period Matrix */
+function syncRankingToolbar() {
+  document.querySelectorAll(".view-seg-btn").forEach((btn) => {
+    const active = btn.dataset.view === state.rankingView;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+
+  const isMatrix = state.rankingView !== "standard";
+  $("matrix-controls").hidden = !isMatrix;
+  $("standard-table-wrap").hidden = isMatrix;
+  $("matrix-table-wrap").hidden = !isMatrix;
+
+  if (isMatrix) {
+    const sel = $("matrix-metric-select");
+    const opts = state.rankingView === "rank-matrix" ? MATRIX_RANK_METRICS : MATRIX_SALES_METRICS;
+    const curVal = state.rankingView === "rank-matrix" ? state.matrixRankMetric : state.matrixSalesMetric;
+    sel.innerHTML = opts
+      .map((o) => `<option value="${escapeHtml(o.key)}">${escapeHtml(o.label)}</option>`)
+      .join("");
+    sel.value = curVal;
+    $("matrix-window-select").value = state.matrixWindow;
+  }
+}
+
 function renderUnifiedTab() {
   const period = getActivePeriod();
   if (!period) return;
-  const isMultiDayMode = state.granularity !== "daily";
+  syncRankingToolbar();
 
+  if (state.rankingView === "standard") {
+    renderStandardRankingTable(period);
+  } else {
+    renderMatrixRankingTable(period);
+  }
+}
+
+function renderStandardRankingTable(period) {
+  const isMultiDayMode = state.granularity !== "daily";
+  $("matrix-hint-banner").hidden = true;
   $("th-period-days").hidden = !isMultiDayMode;
   $("unified-section-title").textContent = `3사 통합 IT 베스트셀러 랭킹 · ${period.label}`;
   $("unified-section-desc").textContent = isMultiDayMode
-    ? `${GRANULARITY_LABELS[state.granularity]} 평균 통합점수 기준 정렬(${period.days_count}일 누적 · 동점 시 진입일수 및 최대 판매지수 우선). 행을 클릭하면 상세 추이를 볼 수 있습니다.`
+    ? `${GRANULARITY_LABELS[state.granularity]} 평균 통합점수 기준 정렬(${period.days_count}일 누적 · 동점 시 진입일수 및 최대 판매지수 우선). 이전 기간 순위 대조는 상단 '순위 변동표'에서 확인할 수 있습니다.`
     : "각 서점 순위 점수(1~200위)와 다중 서점 교차 진입 가산점을 합산해 100점 만점으로 산출합니다. 행을 클릭하면 상세 추이를 볼 수 있습니다.";
 
   const allRows = period.rankings || [];
@@ -518,13 +682,16 @@ function renderUnifiedTab() {
     }
   });
 
-  const colSpan = isMultiDayMode ? 8 : 7;
+  const colSpan = isMultiDayMode ? 9 : 8;
   const tbody = $("unified-tbody");
   if (!pageRows.length) {
     tbody.innerHTML = `<tr><td colspan="${colSpan}"><div class="empty-state"><strong>조건에 맞는 도서가 없습니다.</strong>검색어 또는 필터를 조정해 보세요.</div></td></tr>`;
     $("unified-pagination").innerHTML = "";
     return;
   }
+
+  const visiblePeriods = getVisibleMatrixPeriods(state.granularity, period.period);
+  const lookup = buildMatrixLookup(state.granularity, visiblePeriods);
 
   tbody.innerHTML = pageRows
     .map((b) => {
@@ -540,6 +707,16 @@ function renderUnifiedTab() {
       const periodDaysCell = isMultiDayMode
         ? `<td class="col-period-days"><span class="period-days-main">${b.days_in_period}/${period.days_count}일</span><span class="store-cell-sub">평균 ${b.avg_rank !== null && b.avg_rank !== undefined ? Number(b.avg_rank).toFixed(1) : "—"} · 최고 ${b.best_rank ? `${b.best_rank}위` : "—"}</span></td>`
         : "";
+
+      const sparkPts = visiblePeriods.map((pk) => {
+        const rec = lookup.get(pk)?.get(b.id);
+        return {
+          label: pk,
+          value: rec ? getBookRank(rec) : null,
+          isActive: pk === period.period,
+        };
+      });
+      const sparkHtml = renderInlineSparkline(sparkPts, { invert: true, color: "#1e3a5f", unit: "위" });
 
       const yCell = b.yes24_rank
         ? `<span class="store-cell-rank">${b.yes24_rank}위</span>${renderInlineDelta(b.yes24_delta)}<span class="store-cell-sub">${b.yes24_sales !== null && b.yes24_sales !== undefined ? fmtNum(b.yes24_sales) : "—"}${renderInlineDelta(b.yes24_sales_delta)}</span>`
@@ -566,6 +743,7 @@ function renderUnifiedTab() {
             <div class="book-meta">${escapeHtml(b.author || "저자 미상")} · ${escapeHtml(b.publisher || "출판사 미상")}${b.pub_date ? ` · ${escapeHtml(b.pub_date)}` : ""}</div>
             <div class="book-tags">${tagsHtml}</div>
           </td>
+          <td class="col-spark">${sparkHtml}</td>
           <td class="col-store">${yCell}</td>
           <td class="col-store">${kCell}</td>
           <td class="col-store">${aCell}</td>
@@ -575,6 +753,178 @@ function renderUnifiedTab() {
               <div class="score-bar-track"><div class="score-bar-fill" style="width:${Math.min(100, score)}%"></div></div>
             </div>
           </td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  renderPagination(totalPages);
+}
+
+function renderMatrixRankingTable(period) {
+  const gran = state.granularity;
+  const granLabel = GRANULARITY_LABELS[gran];
+  const isSales = state.rankingView === "sales-matrix";
+  const metricKey = isSales ? state.matrixSalesMetric : state.matrixRankMetric;
+  const metricLabel = (
+    (isSales ? MATRIX_SALES_METRICS : MATRIX_RANK_METRICS).find((m) => m.key === metricKey) || { label: "" }
+  ).label;
+
+  $("unified-section-title").textContent = `${granLabel} ${isSales ? "판매지수" : "순위"} 변동표 · ${period.label} 기준 (${metricLabel})`;
+  $("unified-section-desc").textContent = `선택한 기간(${period.label}) 1위 기준으로 정렬합니다. 표 상단의 다른 기간 열 헤더를 클릭하면 해당 기간 1위 기준으로 즉시 재정렬됩니다.`;
+
+  const bucket = getPeriodBucket(gran);
+  const visiblePeriods = getVisibleMatrixPeriods(gran, period.period);
+  const lookup = buildMatrixLookup(gran, visiblePeriods);
+
+  const hintEl = $("matrix-hint-banner");
+  if (visiblePeriods.length <= 1) {
+    hintEl.hidden = false;
+    hintEl.innerHTML = `<strong>${escapeHtml(granLabel)} 1개 기간 누적 중 (${escapeHtml(period.label)})</strong> — 매일 07:00 KST 스냅샷이 쌓이면 이전 ${escapeHtml(granLabel)} 순위·판매지수 열과 추이 그래프가 자동으로 옆으로 펼쳐지며, 원하는 기간 열을 클릭해 해당 기간 1위 기준으로 정렬할 수 있습니다.`;
+  } else {
+    hintEl.hidden = true;
+  }
+
+  // Sort books strictly by the selected period's chosen metric (1위 -> N위)
+  const baseRows = filterBooks(period.rankings || []);
+  const sorted = [...baseRows].sort((a, b) => {
+    if (isSales) {
+      // In sales-matrix, default sort by selected period unified rank (1위 -> N위) so order matches rank-matrix
+      const ra = getBookRank(a);
+      const rb = getBookRank(b);
+      if (ra !== rb) return ra - rb;
+      return (b[metricKey] || 0) - (a[metricKey] || 0);
+    }
+    const va = a[metricKey];
+    const vb = b[metricKey];
+    if (va === null || va === undefined) return 1;
+    if (vb === null || vb === undefined) return -1;
+    if (va !== vb) return va - vb;
+    return getBookRank(a) - getBookRank(b);
+  });
+
+  const totalPages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
+  if (state.page > totalPages) state.page = 1;
+  const start = (state.page - 1) * PAGE_SIZE;
+  const pageRows = sorted.slice(start, start + PAGE_SIZE);
+
+  const totalPeriodBooks = period.kpi?.total_books ?? (period.rankings || []).length;
+  $("unified-count").textContent = `표시 ${fmtNum(sorted.length)}권 / 기간 전체 ${fmtNum(totalPeriodBooks)}권 · 비교 열 ${visiblePeriods.length}개`;
+
+  const periodColsHtml = visiblePeriods
+    .map((pKey) => {
+      const pObj = bucket.items[pKey];
+      const hdr = formatShortPeriodHeader(gran, pObj);
+      const isSelected = pKey === period.period;
+      return `
+        <th class="matrix-period-th ${isSelected ? "is-selected-period" : ""}" data-select-period="${escapeHtml(pKey)}" title="클릭하여 '${escapeHtml(pObj?.label || pKey)}' 1위 기준으로 정렬">
+          ${escapeHtml(hdr.main)}
+          <span class="th-sub">${isSelected ? "★ 기준 정렬" : escapeHtml(hdr.sub)}</span>
+        </th>
+      `;
+    })
+    .join("");
+
+  $("matrix-thead").innerHTML = `
+    <tr>
+      <th class="col-rank">기준순위</th>
+      <th class="col-delta">${isSales ? "증감" : "변동"}</th>
+      <th class="matrix-topic-col">세부 주제</th>
+      <th class="matrix-book-col">도서명 · 출판사</th>
+      <th class="col-spark">추이</th>
+      ${periodColsHtml}
+    </tr>
+  `;
+
+  const colSpan = 5 + visiblePeriods.length;
+  const tbody = $("matrix-tbody");
+  if (!pageRows.length) {
+    tbody.innerHTML = `<tr><td colspan="${colSpan}"><div class="empty-state"><strong>조건에 맞는 도서가 없습니다.</strong>검색어 또는 필터를 조정해 보세요.</div></td></tr>`;
+    $("unified-pagination").innerHTML = "";
+    return;
+  }
+
+  tbody.innerHTML = pageRows
+    .map((b, idx) => {
+      const displayRank = isSales
+        ? getBookRank(b)
+        : b[metricKey] !== null && b[metricKey] !== undefined
+        ? b[metricKey]
+        : start + idx + 1;
+      const rankCls = displayRank <= 10 ? "rank-num rank-top" : "rank-num";
+      const rowCls = b.is_watched ? "clickable-row is-watched-row" : "clickable-row";
+      const watchBadge = b.is_watched ? `<span class="mini-tag watch-tag">자사·관심</span>` : "";
+      const primaryTopic = getBookTopics(b)[0] || "IT 일반";
+
+      let deltaHtml = "";
+      if (isSales) {
+        const sDelta = metricKey === "yes24_sales" ? b.yes24_sales_delta : b.aladin_sales_delta;
+        deltaHtml = sDelta !== null && sDelta !== undefined ? renderInlineDelta(sDelta) : `<span class="delta-badge delta-flat">—</span>`;
+      } else {
+        const rDelta =
+          metricKey === "rank"
+            ? b.delta_rank
+            : metricKey === "yes24_rank"
+            ? b.yes24_delta
+            : metricKey === "kyobo_rank"
+            ? b.kyobo_delta
+            : b.aladin_delta;
+        deltaHtml = renderDeltaBadge(rDelta, b.is_new);
+      }
+
+      const sparkPts = visiblePeriods.map((pk) => {
+        const rec = lookup.get(pk)?.get(b.id);
+        const val = rec ? rec[metricKey] : null;
+        return {
+          label: pk,
+          value: val !== undefined ? val : null,
+          isActive: pk === period.period,
+        };
+      });
+      const sparkHtml = renderInlineSparkline(sparkPts, {
+        invert: !isSales,
+        color: isSales ? "#0f766e" : "#1e3a5f",
+        unit: isSales ? "" : "위",
+      });
+
+      const cellsHtml = visiblePeriods
+        .map((pk) => {
+          const rec = lookup.get(pk)?.get(b.id);
+          const val = rec ? rec[metricKey] : null;
+          const isSelected = pk === period.period;
+          const cls = [
+            "matrix-cell",
+            isSales ? "matrix-cell-sales" : "",
+            isSelected ? "is-selected-period" : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+
+          if (val === null || val === undefined) {
+            return `<td class="${cls}"><span class="matrix-cell-out">순위 외</span></td>`;
+          }
+          if (isSales) {
+            return `<td class="${cls}">${fmtNum(val)}</td>`;
+          }
+          const numCls = val <= 10 ? "matrix-cell-top" : "";
+          return `<td class="${cls}"><span class="${numCls}">${val}</span></td>`;
+        })
+        .join("");
+
+      return `
+        <tr class="${rowCls}" data-book-id="${escapeHtml(b.id)}">
+          <td class="col-rank"><span class="${rankCls}">${displayRank}</span></td>
+          <td class="col-delta">${deltaHtml}</td>
+          <td class="matrix-topic-col"><span class="mini-tag">${escapeHtml(primaryTopic)}</span></td>
+          <td class="matrix-book-col">
+            <div class="book-title-line">
+              <span class="book-title">${escapeHtml(b.title)}</span>
+              ${watchBadge}
+            </div>
+            <div class="book-meta">${escapeHtml(b.publisher || "출판사 미상")}${gran !== "daily" ? ` · ${b.days_in_period}/${period.days_count}일` : ""}</div>
+          </td>
+          <td class="col-spark">${sparkHtml}</td>
+          ${cellsHtml}
         </tr>
       `;
     })
@@ -1342,11 +1692,56 @@ function bindEvents() {
       if (!nextGran || nextGran === state.granularity) return;
       state.granularity = nextGran;
       state.periodKey = getPeriodBucket(nextGran).latest;
+      if (!state.userPickedRankingView) {
+        state.rankingView = nextGran === "daily" ? "standard" : "rank-matrix";
+      }
       state.page = 1;
       state.showAllPublishers = false;
       syncPeriodControls();
       refreshForActivePeriod();
     });
+  });
+
+  // Ranking view mode switcher (기본 랭킹 / 순위 변동표 / 판매지수 변동표)
+  document.querySelectorAll(".view-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextView = btn.dataset.view;
+      if (!nextView || nextView === state.rankingView) return;
+      state.rankingView = nextView;
+      state.userPickedRankingView = true;
+      state.page = 1;
+      renderUnifiedTab();
+    });
+  });
+
+  // Matrix metric & window selectors
+  $("matrix-metric-select").addEventListener("change", (e) => {
+    if (state.rankingView === "rank-matrix") {
+      state.matrixRankMetric = e.target.value;
+    } else {
+      state.matrixSalesMetric = e.target.value;
+    }
+    state.page = 1;
+    renderUnifiedTab();
+  });
+
+  $("matrix-window-select").addEventListener("change", (e) => {
+    state.matrixWindow = e.target.value;
+    renderUnifiedTab();
+  });
+
+  // Clicking any period column header in the matrix switches active period & sorts 1위->N위 by that period
+  $("matrix-thead").addEventListener("click", (e) => {
+    const th = e.target.closest("th[data-select-period]");
+    if (!th) return;
+    const pKey = th.dataset.selectPeriod;
+    if (!pKey || pKey === state.periodKey) return;
+    if (getPeriodBucket().items[pKey]) {
+      state.periodKey = pKey;
+      state.page = 1;
+      syncPeriodControls();
+      refreshForActivePeriod();
+    }
   });
 
   // Period dropdown picker

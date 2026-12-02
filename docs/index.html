@@ -12,7 +12,7 @@
     href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&family=Noto+Serif+KR:wght@600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=20261202-2" />
 </head>
 <body>
   <!-- Password Gate -->
@@ -159,7 +159,7 @@
         <div id="topic-pills" class="topic-pills" aria-label="주제 태그 필터"></div>
       </section>
 
-      <!-- TAB 1: Unified Ranking -->
+      <!-- TAB 1: Unified Ranking & Period Matrix -->
       <section id="panel-unified" class="tab-panel" role="tabpanel">
         <div class="panel-header">
           <div>
@@ -170,7 +170,26 @@
           </div>
           <div id="unified-count" class="result-count"></div>
         </div>
-        <div class="table-wrap">
+
+        <div class="ranking-toolbar" aria-label="랭킹 보기 방식">
+          <div class="view-switcher" role="group" aria-label="표시 형식 전환">
+            <button type="button" class="view-seg-btn is-active" data-view="standard" aria-pressed="true">기본 랭킹</button>
+            <button type="button" class="view-seg-btn" data-view="rank-matrix" aria-pressed="false">순위 변동표</button>
+            <button type="button" class="view-seg-btn" data-view="sales-matrix" aria-pressed="false">판매지수 변동표</button>
+          </div>
+          <div id="matrix-controls" class="matrix-controls" hidden>
+            <select id="matrix-metric-select" class="select-input compact-select" aria-label="변동표 기준 지표"></select>
+            <select id="matrix-window-select" class="select-input compact-select" aria-label="표시 기간 수">
+              <option value="12">최근 12개 기간</option>
+              <option value="24">최근 24개 기간</option>
+              <option value="all">전체 누적 기간</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="matrix-hint-banner" class="notice-banner" hidden></div>
+
+        <div id="standard-table-wrap" class="table-wrap">
           <table class="data-table" id="unified-table">
             <thead>
               <tr>
@@ -178,6 +197,7 @@
                 <th class="col-delta sortable" data-sort="delta_rank">변동</th>
                 <th class="col-period-days sortable" id="th-period-days" data-sort="days_in_period" hidden>진입일수<span class="th-sub">평균 · 최고순위</span></th>
                 <th class="col-book sortable" data-sort="title">도서 정보</th>
+                <th class="col-spark">추이</th>
                 <th class="col-store sortable" data-sort="yes24_rank">YES24<span class="th-sub">순위 · 판매지수</span></th>
                 <th class="col-store sortable" data-sort="kyobo_rank">교보문고<span class="th-sub">순위 · 평점</span></th>
                 <th class="col-store sortable" data-sort="aladin_rank">알라딘<span class="th-sub">순위 · 세일즈P</span></th>
@@ -187,6 +207,14 @@
             <tbody id="unified-tbody"></tbody>
           </table>
         </div>
+
+        <div id="matrix-table-wrap" class="table-wrap matrix-table-wrap" hidden>
+          <table class="data-table matrix-table" id="matrix-table">
+            <thead id="matrix-thead"></thead>
+            <tbody id="matrix-tbody"></tbody>
+          </table>
+        </div>
+
         <div id="unified-pagination" class="pagination"></div>
       </section>
 
@@ -379,6 +407,6 @@
     </div>
   </div>
 
-  <script src="./app.js" defer></script>
+  <script src="./app.js?v=20261202-2" defer></script>
 </body>
 </html>
