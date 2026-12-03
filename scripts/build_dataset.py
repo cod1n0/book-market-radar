@@ -20,8 +20,10 @@ HISTORICAL_PERIOD_RANKING_LIMIT = 200
 ARCHIVED_ROLLUP_RANKING_LIMIT = 50
 TOP_LIMIT = 300
 # Bump when the daily score formula changes so stored history days get rescored.
-SCORE_VERSION = 2
+SCORE_VERSION = 3
 EXAM_TOPIC = "자격증/수험서"
+KYOBO_EXAM_CLST_PREFIX = "3328"  # Kyobo 컴퓨터/IT > 컴퓨터 수험서
+CATEGORIES = ("it", "exam")
 # "급상승 1위" highlight only considers books inside this unified rank, so a jump
 # from 340위 to 292위 does not outrank real movers near the top of the chart.
 HIGHLIGHT_MAX_RANK = 100
@@ -72,6 +74,7 @@ TOPIC_RULES: list[tuple[str, re.Pattern[str]]] = [
         "자격증/수험서",
         re.compile(
             r"(정보처리기사|정처기|빅데이터분석기사|컴퓨터활용능력|컴활|sqld|adsp|리눅스마스터|"
+            r"활용능력|전산회계|전산세무|회계원리|cppg|\bpmp\b|aice|ai-pot|자격\s*검정|"
             r"네트워크관리사|정보보안기사|전기기사|자격증|필기|실기|기출|수험서|시나공|이기적|수제비|"
             r"시대에듀|기사\s*필기|기사\s*실기|산업기사|기능사|워드프로세서|itq|gtq)",
             re.I,
@@ -174,18 +177,75 @@ def adjust_kyobo_ranks(entries: list[tuple[Any, int, bool]]) -> dict[Any, int]:
     return adjusted
 
 
-def _rescore_history_day(day: dict[str, Any], book_meta: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Recompute a stored day's Kyobo-adjusted ranks, scores and unified ranks with the current formula."""
+def is_exam_book(item: dict[str, Any], store: str) -> bool:
+    """Computer exam-prep book? Title rules first; Kyobo's exam sub-category backs them up.
+
+    Kyobo files a few general books under its exam category, so its code only counts when
+    the title also reads like an exam edition ("2027 ...").
+    """
+    if EXAM_TOPIC in classify_topics(item.get("title", ""), item.get("subtitle", "")):
+        return True
+    return (
+        store == "kyobo"
+        and str(item.get("category_code") or "").startswith(KYOBO_EXAM_CLST_PREFIX)
+        and re.match(r"^\s*20\d{2}\b", item.get("title") or "") is not None
+    )
+
+
+def prepare_category_stores(
+    stores: dict[str, list[dict[str, Any]]], category: str
+) -> dict[str, list[dict[str, Any]]]:
+    """Return per-store lists to score for a category, with ``rank_adj`` set on every item.
+
+    "it": exam books are moved out (they get their own category). Kyobo's IT list mixes them
+    in, so Kyobo items are re-ranked among the remaining books; YES24/Aladin keep their rank.
+    "exam": lists are used as crawled, except Kyobo's exam category, which files a few
+    general books too; those are dropped and the rest re-ranked.
+    """
+    out: dict[str, list[dict[str, Any]]] = {}
+    for store, items in stores.items():
+        items = items or []
+        if category != "it":
+            if store == "kyobo":
+                kept = sorted((it for it in items if is_exam_book(it, store)), key=lambda it: it["rank"])
+                out[store] = [{**it, "rank": pos, "rank_adj": pos} for pos, it in enumerate(kept, start=1)]
+            else:
+                out[store] = [{**it, "rank_adj": it["rank"]} for it in items]
+            continue
+        flags = [is_exam_book(it, store) for it in items]
+        adj = (
+            adjust_kyobo_ranks([(i, it["rank"], flags[i]) for i, it in enumerate(items)])
+            if store == "kyobo"
+            else {i: it["rank"] for i, it in enumerate(items)}
+        )
+        out[store] = [{**it, "rank_adj": adj[i]} for i, it in enumerate(items) if not flags[i]]
+    return out
+
+
+def _rescore_history_day(
+    day: dict[str, Any], book_meta: dict[str, dict[str, Any]], category: str = "it"
+) -> dict[str, Any]:
+    """Recompute a stored day's Kyobo-adjusted ranks, scores and unified ranks with the current formula.
+
+    For "it", exam books stored by an older version are dropped, as today's build does.
+    """
     if day.get("sv") == SCORE_VERSION:
         return day
     books = {bid: dict(rec) for bid, rec in (day.get("books") or {}).items()}
 
     def is_exam(bid: str) -> bool:
         meta = book_meta.get(bid) or {}
-        tags = meta.get("tags") or classify_topics(meta.get("title", ""), meta.get("subtitle", ""))
+        tags = classify_topics(meta.get("title", ""), meta.get("subtitle", "")) if meta.get("title") else meta.get("tags") or []
         return EXAM_TOPIC in tags
 
-    adj = adjust_kyobo_ranks([(bid, rec["kr"], is_exam(bid)) for bid, rec in books.items() if rec.get("kr") is not None])
+    if category == "it":
+        exam_ids = {bid for bid in books if is_exam(bid)}
+        adj = adjust_kyobo_ranks(
+            [(bid, rec["kr"], bid in exam_ids) for bid, rec in books.items() if rec.get("kr") is not None]
+        )
+        books = {bid: rec for bid, rec in books.items() if bid not in exam_ids}
+    else:
+        adj = {bid: rec["kr"] for bid, rec in books.items() if rec.get("kr") is not None}
     for bid, rec in books.items():
         rec["ka"] = adj.get(bid)
         rec["sc"] = compute_composite_score(rec.get("yr"), rec["ka"], rec.get("ar"))
@@ -1084,8 +1144,14 @@ def build_datasets(
     history: dict[str, Any] | None = None,
     watchlist: dict[str, Any] | None = None,
     max_history_days: int = MAX_HISTORY_DAYS,
+    category: str = "it",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Build (latest_dashboard_payload, updated_history_payload) from crawl output."""
+    """Build (latest_dashboard_payload, updated_history_payload) from crawl output.
+
+    ``category`` is "it" (general IT books; exam books removed) or "exam" (computer exam books).
+    """
+    if category not in CATEGORIES:
+        raise ValueError(f"Unknown category: {category}")
     today = crawl_result["date_kst"]
     fetched_at = crawl_result["fetched_at"]
     store_status = crawl_result["status"]
@@ -1097,7 +1163,7 @@ def build_datasets(
     book_meta: dict[str, dict[str, Any]] = {
         k: dict(v) for k, v in (history.get("book_meta") or {}).items()
     }
-    hist_days = [_rescore_history_day(d, book_meta) for d in hist_days]
+    hist_days = [_rescore_history_day(d, book_meta, category) for d in hist_days]
     archived_rollups: dict[str, dict[str, Any]] = {
         "weekly": dict((history.get("archived_rollups") or {}).get("weekly") or {}),
         "monthly": dict((history.get("archived_rollups") or {}).get("monthly") or {}),
@@ -1120,19 +1186,11 @@ def build_datasets(
             if tk:
                 prev_by_tk[tk] = rec
 
-    merged = merge_books(stores_raw)
-    entry_tags = [classify_topics(e["title"], e.get("subtitle", "")) for e in merged]
-    kyobo_adj = adjust_kyobo_ranks(
-        [
-            (i, e["stores"]["kyobo"]["rank"], EXAM_TOPIC in entry_tags[i])
-            for i, e in enumerate(merged)
-            if "kyobo" in e["stores"]
-        ]
-    )
+    merged = merge_books(prepare_category_stores(stores_raw, category))
 
     # First pass: compute composite score & rank
     rows: list[dict[str, Any]] = []
-    for entry_idx, entry in enumerate(merged):
+    for entry in merged:
         st_map = entry["stores"]
         y = st_map.get("yes24")
         k = st_map.get("kyobo")
@@ -1144,13 +1202,13 @@ def build_datasets(
         y_sales = y.get("sales_index") if y else None
         a_sales = a.get("sales_point") if a else None
 
-        k_rank_adj = kyobo_adj.get(entry_idx)
+        k_rank_adj = k["rank_adj"] if k else None
         score = compute_composite_score(y_rank, k_rank_adj, a_rank)
         min_rank = min(r for r in (y_rank, k_rank, a_rank) if r is not None)
         bid = _build_stable_id(entry)
         tk = entry["title_key"]
 
-        tags = entry_tags[entry_idx]
+        tags = classify_topics(entry["title"], entry.get("subtitle", ""))
         is_watched, watch_reason = match_watchlist(entry, watchlist)
         recent = _is_recent_release(entry.get("pub_date", ""), today)
 
@@ -1555,7 +1613,10 @@ def save_encrypted_outputs(
     out_dir = Path(data_dir)
     latest_path = out_dir / "latest.enc.json"
     history_path = out_dir / "history.enc.json"
-    write_encrypted_json(latest_path, compact_latest_payload(latest_payload), password)
+    compact = compact_latest_payload(latest_payload)
+    if isinstance(latest_payload.get("exam"), dict):
+        compact = {**compact, "exam": compact_latest_payload(latest_payload["exam"])}
+    write_encrypted_json(latest_path, compact, password)
     write_encrypted_json(history_path, history_payload, password)
     return latest_path, history_path
 

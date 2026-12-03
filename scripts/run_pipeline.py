@@ -26,6 +26,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run 3-bookstore IT radar crawl and encrypted build.")
     parser.add_argument("--limit", type=int, default=300, help="Top N books per bookstore (default: 300)")
     parser.add_argument(
+        "--exam-limit",
+        type=int,
+        default=100,
+        help="Top N computer-exam books per bookstore, shown as a separate category (0 disables)",
+    )
+    parser.add_argument(
         "--data-dir",
         type=Path,
         default=ROOT_DIR / "docs" / "data",
@@ -59,7 +65,7 @@ def main() -> int:
         )
         return 3
 
-    crawl_result = crawl_all(limit=args.limit)
+    crawl_result = crawl_all(limit=args.limit, exam_limit=args.exam_limit)
     ok_stores = [name for name, st in crawl_result["status"].items() if st["ok"]]
     if not ok_stores:
         logging.error("All 3 bookstores failed to return data; aborting without overwriting bundles.")
@@ -71,6 +77,23 @@ def main() -> int:
         history=existing_history,
         watchlist=watchlist,
     )
+
+    # Computer-exam books: a separate category with its own history under history["exam"].
+    exam_crawl = crawl_result.get("exam")
+    prev_exam_history = existing_history.get("exam")
+    if exam_crawl and any(st["ok"] for st in exam_crawl["status"].values()):
+        exam_latest, exam_history = build_datasets(
+            exam_crawl,
+            history=prev_exam_history,
+            watchlist=watchlist,
+            category="exam",
+        )
+        latest_payload["exam"] = exam_latest
+        updated_history["exam"] = exam_history
+    else:
+        logging.warning("Computer-exam lists unavailable this run; keeping the previous exam history.")
+        if prev_exam_history:
+            updated_history["exam"] = prev_exam_history
 
     latest_path, hist_path = save_encrypted_outputs(
         latest_payload,
@@ -90,9 +113,12 @@ def main() -> int:
         len((periods.get("weekly") or {}).get("order") or []),
         len((periods.get("monthly") or {}).get("order") or []),
     )
-    for store_name, st in crawl_result["status"].items():
+    store_status = [("it", n, st) for n, st in crawl_result["status"].items()]
+    store_status += [("exam", n, st) for n, st in ((exam_crawl or {}).get("status") or {}).items()]
+    for category, store_name, st in store_status:
         logging.info(
-            "Store %-6s | ok=%s | count=%3d | elapsed=%.2fs | err=%s",
+            "Store %-4s/%-6s | ok=%s | count=%3d | elapsed=%.2fs | err=%s",
+            category,
             store_name,
             st["ok"],
             st["count"],
@@ -106,6 +132,8 @@ def main() -> int:
         kpi["two_plus_overlap"],
         kpi["watched_count"],
     )
+    if "exam" in latest_payload:
+        logging.info("Exam category books: %d", latest_payload["exam"]["kpi"]["total_unique_books"])
     logging.info("Encrypted outputs written: %s (%d B), %s (%d B)", latest_path.name, latest_path.stat().st_size, hist_path.name, hist_path.stat().st_size)
     return 0
 

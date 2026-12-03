@@ -1,4 +1,4 @@
-"""History handling in run_pipeline: corrupt files abort, missing files start fresh."""
+"""run_pipeline: corrupt history aborts, missing history starts fresh, exam category is kept apart."""
 
 from __future__ import annotations
 
@@ -18,11 +18,11 @@ from crypto_utils import read_encrypted_json  # noqa: E402
 EMPTY_STORES = {"yes24": [], "kyobo": [], "aladin": []}
 
 
-def _fake_crawl(limit: int = 200) -> dict:
+def _snapshot(date_kst: str, title: str, isbn: str, ok: bool = True) -> dict:
     book = {
         "store": "kyobo",
         "rank": 1,
-        "title": "테스트 도서",
+        "title": title,
         "subtitle": "",
         "author": "홍길동",
         "publisher": "테스트출판",
@@ -31,18 +31,30 @@ def _fake_crawl(limit: int = 200) -> dict:
         "review_count": None,
         "product_id": "S1",
         "url": "",
-        "isbn": "9788900000000",
+        "isbn": isbn,
     }
     status = {
-        name: {"ok": name == "kyobo", "count": int(name == "kyobo"), "error": None, "fetched_at": "", "elapsed_sec": 0.0}
+        name: {
+            "ok": ok and name == "kyobo",
+            "count": int(ok and name == "kyobo"),
+            "error": None,
+            "fetched_at": "",
+            "elapsed_sec": 0.0,
+        }
         for name in EMPTY_STORES
     }
     return {
-        "fetched_at": "2026-12-03T07:00:00+09:00",
-        "date_kst": "2026-12-03",
+        "fetched_at": f"{date_kst}T07:00:00+09:00",
+        "date_kst": date_kst,
         "status": status,
-        "stores": {**EMPTY_STORES, "kyobo": [book]},
+        "stores": {**EMPTY_STORES, "kyobo": [book] if ok else []},
     }
+
+
+def _fake_crawl(limit: int = 300, exam_limit: int = 100, *, date_kst: str = "2026-12-03", exam_ok: bool = True) -> dict:
+    result = _snapshot(date_kst, "테스트 도서", "9788900000000")
+    result["exam"] = _snapshot(date_kst, "2027 시나공 정보처리기사 필기", "9791100000000", ok=exam_ok)
+    return result
 
 
 class TestRunPipelineHistorySafety(unittest.TestCase):
@@ -53,12 +65,13 @@ class TestRunPipelineHistorySafety(unittest.TestCase):
         self.history = self.data_dir / "history.enc.json"
         self.latest = self.data_dir / "latest.enc.json"
 
-    def _run(self, password: str) -> tuple[int, mock.Mock]:
+    def _run(self, password: str, **crawl_kwargs: object) -> tuple[int, mock.Mock]:
         argv = ["run_pipeline.py", "--data-dir", str(self.data_dir)]
+        fake = lambda limit, exam_limit: _fake_crawl(limit, exam_limit, **crawl_kwargs)  # noqa: E731
         with (
             mock.patch.object(sys, "argv", argv),
             mock.patch.dict(os.environ, {"DASHBOARD_PASSWORD": password}),
-            mock.patch.object(run_pipeline, "crawl_all", side_effect=_fake_crawl) as crawl,
+            mock.patch.object(run_pipeline, "crawl_all", side_effect=fake) as crawl,
         ):
             return run_pipeline.main(), crawl
 
@@ -75,6 +88,24 @@ class TestRunPipelineHistorySafety(unittest.TestCase):
         self.assertEqual(self._run("RightPass123")[0], 0)
         self.assertEqual(len(read_encrypted_json(self.history, "RightPass123")["days"]), 1)
         self.assertEqual(self._run("RightPass123")[0], 0)
+
+    def test_exam_category_has_its_own_history(self) -> None:
+        pw = "RightPass123"
+        self.assertEqual(self._run(pw, date_kst="2026-12-03")[0], 0)
+        self.assertEqual(self._run(pw, date_kst="2026-12-04")[0], 0)
+        latest = read_encrypted_json(self.latest, pw)
+        history = read_encrypted_json(self.history, pw)
+        self.assertEqual([r["title"] for r in latest["unified"]], ["테스트 도서"])
+        self.assertEqual(latest["exam"]["unified"][0]["title"], "2027 시나공 정보처리기사 필기")
+        self.assertEqual(latest["exam"]["compact"], 1)  # the exam payload is compacted too
+        self.assertEqual(len(history["exam"]["days"]), 2)
+
+        # A day when every exam list fails keeps the exam history instead of dropping it.
+        self.assertEqual(self._run(pw, date_kst="2026-12-05", exam_ok=False)[0], 0)
+        history = read_encrypted_json(self.history, pw)
+        self.assertEqual(len(history["days"]), 3)
+        self.assertEqual(len(history["exam"]["days"]), 2)
+        self.assertNotIn("exam", read_encrypted_json(self.latest, pw))
 
 
 if __name__ == "__main__":

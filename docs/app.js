@@ -36,7 +36,9 @@ const MATRIX_SALES_METRICS = [
 ];
 
 const state = {
-  data: null,
+  root: null, // decrypted payload; the IT category, with the exam category under root.exam
+  data: null, // the category currently shown (root or root.exam)
+  category: "it",
   granularity: "daily",
   periodKey: null,
   rankingView: "standard",
@@ -241,7 +243,11 @@ async function tryUnlock(password, { silentFail = false } = {}) {
   }
 
   // Decryption succeeded: the password is right even if rendering fails below.
-  state.data = normalizePayload(hydratePayload(payload));
+  const root = normalizePayload(hydratePayload(payload));
+  if (root.exam) root.exam = normalizePayload(hydratePayload(root.exam));
+  state.root = root;
+  state.category = "it";
+  state.data = root;
   storageSet(SESSION_KEY, password);
   $("password-input").value = "";
   showView("app");
@@ -260,7 +266,9 @@ async function tryUnlock(password, { silentFail = false } = {}) {
 
 function logout() {
   storageSet(SESSION_KEY, null);
+  state.root = null;
   state.data = null;
+  state.category = "it";
   cachedEnvelope = null;
   Object.assign(state, {
     activeTab: "unified",
@@ -379,6 +387,7 @@ function formatPeriodOptionLabel(granularity, pObj, isLatest) {
 
 /* Dashboard Initialization */
 function initDashboard() {
+  syncCategoryControls();
   const d = state.data;
   $("meta-date").textContent = d.date_kst || "—";
   if (d.fetched_at) {
@@ -480,7 +489,7 @@ function renderKpis(period) {
   $("kpi-total").textContent = `${fmtNum(kpi.total_books)}권`;
   $("kpi-total-sub").textContent =
     gran === "daily"
-      ? `${period.label} · 3사 IT Top 300 통합`
+      ? `${period.label} · 3사 ${catText().top} 통합`
       : `${period.label} · ${period.days_count}일 누적`;
 
   $("kpi-overlap").textContent = `${fmtNum(kpi.three_store_overlap)}권`;
@@ -584,10 +593,42 @@ function sortBooks(books) {
   });
 }
 
-// Kyobo's IT list includes exam-prep books; scores use the rank among general IT books.
+const CATEGORY_TEXT = {
+  it: { noun: "IT 도서", top: "IT Top 300", limit: 300 },
+  exam: { noun: "컴퓨터 수험서", top: "컴퓨터 수험서 Top 100", limit: 100 },
+};
+
+function catText() {
+  return CATEGORY_TEXT[state.category] || CATEGORY_TEXT.it;
+}
+
+// Kyobo's IT list includes exam-prep books, which have their own category. In the IT
+// category, scores use the rank among general books; show it next to the real rank.
 function kyoboAdjNote(b) {
+  if (state.category !== "it") return "";
   const adj = b.kyobo_rank_adj;
-  return adj && b.kyobo_rank && adj !== b.kyobo_rank ? `수험서 제외 ${adj}위` : "";
+  return adj && b.kyobo_rank ? `수험서 제외 ${adj}위` : "";
+}
+
+function syncCategoryControls() {
+  $("category-bar").hidden = !(state.root && state.root.exam);
+  document.querySelectorAll(".category-seg-btn").forEach((btn) => {
+    const active = btn.dataset.category === state.category;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+}
+
+function setCategory(category) {
+  if (!state.root || category === state.category) return;
+  if (category === "exam" && !state.root.exam) return;
+  state.category = category;
+  state.data = category === "exam" ? state.root.exam : state.root;
+  // Filters refer to the other category's publishers and topics, so start clean.
+  Object.assign(state, { search: "", publisher: "", overlap: "all", topic: "", sortKey: "rank", sortDir: "asc", page: 1 });
+  $("search-input").value = "";
+  $("overlap-select").value = "all";
+  initDashboard();
 }
 
 function renderDeltaBadge(delta, isNew) {
@@ -758,10 +799,12 @@ function renderStandardRankingTable(period) {
   const isMultiDayMode = state.granularity !== "daily";
   $("matrix-hint-banner").hidden = true;
   $("th-period-days").hidden = !isMultiDayMode;
-  $("unified-section-title").textContent = `3사 통합 IT 베스트셀러 랭킹 · ${period.label}`;
+  $("unified-section-title").textContent = `3사 통합 ${catText().noun} 베스트셀러 랭킹 · ${period.label}`;
   $("unified-section-desc").textContent = isMultiDayMode
     ? `${GRANULARITY_LABELS[state.granularity]} 평균 통합점수 기준 정렬(${period.days_count}일 누적 · 미진입일은 0점으로 평균 · 동점 시 진입일수 및 최대 판매지수 우선). 이전 기간 순위 대조는 상단 '순위 변동표'에서 확인할 수 있습니다.`
-    : "각 서점 순위 점수(1~300위, 교보는 수험서 제외 순위)와 다중 서점 교차 진입 가산점을 합산해 100점 만점으로 산출합니다. 행을 클릭하면 상세 추이를 볼 수 있습니다.";
+    : state.category === "exam"
+    ? "각 서점 컴퓨터 수험서 분야 순위 점수(1~100위)와 다중 서점 교차 진입 가산점을 합산해 100점 만점으로 산출합니다. 행을 클릭하면 상세 추이를 볼 수 있습니다."
+    : "각 서점 순위 점수(1~300위)와 다중 서점 교차 진입 가산점을 합산해 100점 만점으로 산출합니다. 교보 목록에 섞인 수험서는 '컴퓨터 수험서' 분야로 옮기고, 교보 점수는 수험서를 제외한 순위로 계산합니다. 행을 클릭하면 상세 추이를 볼 수 있습니다.";
 
   const allRows = period.rankings || [];
   const filtered = sortBooks(filterBooks(allRows));
@@ -1096,7 +1139,7 @@ function renderMoversTab() {
     banner.innerHTML = `<strong>첫 ${GRANULARITY_LABELS[gran]} 기준 기간 (${escapeHtml(period.label)} · ${period.days_count}일 누적)</strong> — ${unitHint} 현재 기간의 <strong>YES24 판매지수 상위 도서</strong>와 <strong>최근 60일 신간 베스트</strong>를 먼저 확인할 수 있습니다.`;
 
     $("movers-left-title").textContent = "YES24 판매지수 상위 TOP 30";
-    $("movers-left-desc").textContent = `${period.label} 기준 시장 수요가 가장 높은 IT 도서`;
+    $("movers-left-desc").textContent = `${period.label} 기준 시장 수요가 가장 높은 ${catText().noun}`;
     $("movers-left-thead").innerHTML = `<tr><th class="col-rank">순위</th><th>도서명 · 출판사</th><th class="num-col">YES24 판매지수</th><th>교보 / 알라딘</th></tr>`;
 
     const topSales = [...allFiltered]
@@ -1115,14 +1158,14 @@ function renderMoversTab() {
               <div class="book-meta">${escapeHtml(b.publisher)} · 통합 ${getBookRank(b)}위${gran !== "daily" ? ` · ${b.days_in_period}일 진입` : ""}</div>
             </td>
             <td class="num-col strong">${fmtNum(b.yes24_sales)}</td>
-            <td class="book-meta">교보 ${b.kyobo_rank ? `${b.kyobo_rank}위` : "—"} / 알라딘 ${b.aladin_rank ? `${b.aladin_rank}위` : "—"}</td>
+            <td class="book-meta">교보 ${b.kyobo_rank ? `${b.kyobo_rank}위${kyoboAdjNote(b) ? ` (${kyoboAdjNote(b)})` : ""}` : "—"} / 알라딘 ${b.aladin_rank ? `${b.aladin_rank}위` : "—"}</td>
           </tr>`
           )
           .join("")
       : `<tr><td colspan="4" class="cell-empty">표시할 도서가 없습니다.</td></tr>`;
 
     $("movers-right-title").textContent = "최근 60일 신간 베스트";
-    $("movers-right-desc").textContent = "최근 출간되어 빠르게 3사 IT 순위권에 진입한 신간";
+    $("movers-right-desc").textContent = `최근 출간되어 빠르게 3사 ${catText().noun} 순위권에 진입한 신간`;
     $("movers-right-thead").innerHTML = `<tr><th class="col-rank">통합</th><th>도서명 · 출판사</th><th>출간일</th><th>진입 서점</th></tr>`;
     const recents = allFiltered.filter((b) => b.is_recent_release).slice(0, 30);
     $("movers-right-tbody").innerHTML = recents.length
@@ -1474,7 +1517,7 @@ function renderRawTab() {
   const isLatestDaily = state.granularity === "daily" && period && period.period === d.date_kst;
   if (!isLatestDaily) {
     noteEl.hidden = false;
-    noteEl.innerHTML = `<strong>최신 원본 기준 (${escapeHtml(d.date_kst)})</strong> — 서점별 원본 Top 300 목록은 최신 수집일 기준 데이터를 표시합니다. 기간별 통합 순위와 통계는 <strong>3사 통합 랭킹</strong> 및 <strong>기간별 통계</strong> 탭에서 확인하세요.`;
+    noteEl.innerHTML = `<strong>최신 원본 기준 (${escapeHtml(d.date_kst)})</strong> — 서점별 원본 ${escapeHtml(catText().top)} 목록은 최신 수집일 기준 데이터를 표시합니다. 기간별 통합 순위와 통계는 <strong>3사 통합 랭킹</strong> 및 <strong>기간별 통계</strong> 탭에서 확인하세요.`;
   } else {
     noteEl.hidden = true;
   }
@@ -1491,7 +1534,9 @@ function renderRawTab() {
     return true;
   });
 
-  $("raw-count").textContent = `표시 ${fmtNum(filtered.length)}권 / 원본 ${fmtNum(list.length)}권`;
+  $("raw-count").textContent =
+    `표시 ${fmtNum(filtered.length)}권 / 원본 ${fmtNum(list.length)}권` +
+    (state.category === "it" && store === "kyobo" ? " · 교보 원본은 수험서 포함 (통합 순위에서는 제외)" : "");
 
   const metricHead =
     store === "yes24"
@@ -1569,8 +1614,8 @@ function renderWatchlistTab() {
   if (!watched.length) {
     container.innerHTML = `
       <div class="empty-state">
-        <strong>${escapeHtml(period.label)} 3사 IT Top 300 내 매칭된 자사·관심 도서가 없습니다.</strong>
-        설정한 출판사/도서가 IT 베스트셀러 300위권에 진입하면 자동으로 이 탭에 고정 표시됩니다.
+        <strong>${escapeHtml(period.label)} 3사 ${escapeHtml(catText().top)} 내 매칭된 자사·관심 도서가 없습니다.</strong>
+        설정한 출판사/도서가 ${escapeHtml(catText().noun)} 베스트셀러 ${catText().limit}위권에 진입하면 자동으로 이 탭에 고정 표시됩니다.
       </div>
     `;
     return;
@@ -1610,7 +1655,7 @@ function renderWatchlistTab() {
                 </div>
                 <div class="book-meta">${escapeHtml(b.author)} · ${escapeHtml(b.publisher)} · ${escapeHtml(b.pub_date || "")}</div>
               </td>
-              <td class="col-store">${b.kyobo_rank ? `${b.kyobo_rank}위` : "—"}</td>
+              <td class="col-store">${b.kyobo_rank ? `${b.kyobo_rank}위${kyoboAdjNote(b) ? `<span class="store-cell-sub">${kyoboAdjNote(b)}</span>` : ""}` : "—"}</td>
               <td class="col-store">${b.yes24_rank ? `${b.yes24_rank}위 (${fmtNum(b.yes24_sales)})` : "—"}</td>
               <td class="col-store">${b.aladin_rank ? `${b.aladin_rank}위 (${fmtNum(b.aladin_sales_point)})` : "—"}</td>
               <td class="col-score"><strong>${Number(getBookScore(b)).toFixed(1)}</strong></td>
@@ -1841,6 +1886,10 @@ function renderTrendChart(trend) {
 
 /* Event Wiring */
 function bindEvents() {
+  document.querySelectorAll(".category-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => setCategory(btn.dataset.category));
+  });
+
   $("unlock-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const pw = $("password-input").value.trim();

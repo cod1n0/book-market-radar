@@ -440,6 +440,14 @@ code {
   font-weight: 600;
 }
 
+.category-bar {
+  margin-top: 28px;
+}
+
+.category-bar:not([hidden]) + .period-bar {
+  margin-top: 12px;
+}
+
 .period-badge {
   font-size: 0.88rem;
 }

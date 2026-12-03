@@ -1,6 +1,7 @@
 """3-bookstore (YES24, Kyobo, Aladin) Computer/IT bestseller crawler.
 
-Collects Top 300 books per bookstore using fast list pages / public JSON endpoints.
+Collects Top 300 Computer/IT books per bookstore, plus each store's computer-exam
+(certification) list as a separate category, using list pages / public JSON endpoints.
 Each store runs in an isolated try/except block so one failure never breaks the run.
 """
 
@@ -27,6 +28,20 @@ DEFAULT_HEADERS = {
 }
 
 logger = logging.getLogger(__name__)
+
+# Category sources per store. "exam" = computer certification/exam-prep books.
+YES24_CATEGORIES = {"it": "001001003", "exam": "001001015025"}  # IT 모바일 / 수험서 자격증 > 컴퓨터 수험서
+KYOBO_CATEGORIES = {"it": "33", "exam": "3328"}  # 컴퓨터/IT / 컴퓨터/IT > 컴퓨터 수험서
+KYOBO_EXAM_CLST_PREFIX = KYOBO_CATEGORIES["exam"]
+ALADIN_LIST_URLS = {
+    # 컴퓨터/모바일 weekly bestseller
+    "it": "https://www.aladin.co.kr/shop/common/wbest.aspx?BestType=Bestseller&BranchType=1&CID=351&page={page}&cnt={per_page}",
+    # 수험서/자격증 > 컴퓨터 활용능력 has no bestseller page; list it by sales (SortOrder=2)
+    "exam": (
+        "https://www.aladin.co.kr/shop/wbrowse.aspx?CID=35777&BrowseTarget=List"
+        "&ViewRowsCount={per_page}&ViewType=Detail&SortOrder=2&page={page}"
+    ),
+}
 
 
 def _clean_text(text: str | None) -> str:
@@ -116,8 +131,9 @@ def _get_with_retry(
     raise last_exc
 
 
-def crawl_yes24(limit: int = 300) -> list[dict[str, Any]]:
-    """Crawl YES24 IT/Mobile (001001003) bestseller list directly from list pages."""
+def crawl_yes24(limit: int = 300, category: str = "it") -> list[dict[str, Any]]:
+    """Crawl a YES24 bestseller list (IT/Mobile or computer exam) directly from list pages."""
+    category_number = YES24_CATEGORIES[category]
     session = _make_session()
     page_size = 100
     pages = max(1, (limit + page_size - 1) // page_size)
@@ -127,7 +143,7 @@ def crawl_yes24(limit: int = 300) -> list[dict[str, Any]]:
     for page in range(1, pages + 1):
         url = (
             "https://www.yes24.com/Product/Category/BestSeller"
-            f"?categoryNumber=001001003&pageNumber={page}&pageSize={page_size}"
+            f"?categoryNumber={category_number}&pageNumber={page}&pageSize={page_size}"
         )
         resp = _get_with_retry(session, url)
         soup = BeautifulSoup(resp.text, "lxml")
@@ -213,8 +229,9 @@ def crawl_yes24(limit: int = 300) -> list[dict[str, Any]]:
     return books[:limit]
 
 
-def crawl_kyobo(limit: int = 300) -> list[dict[str, Any]]:
-    """Crawl Kyobo Book Centre Computer/IT (saleCmdtClstCode=33) online weekly bestsellers."""
+def crawl_kyobo(limit: int = 300, category: str = "it") -> list[dict[str, Any]]:
+    """Crawl Kyobo online weekly bestsellers (Computer/IT ``33`` or its computer-exam ``3328``)."""
+    clst_code = KYOBO_CATEGORIES[category]
     session = _make_session()
     per_page = 50
     pages = max(1, (limit + per_page - 1) // per_page)
@@ -231,7 +248,7 @@ def crawl_kyobo(limit: int = 300) -> list[dict[str, Any]]:
             "https://product.kyobobook.co.kr/api/gw/best/best-seller/online"
             f"?page={page}&per={per_page}&period=002"
             "&dsplDvsnCode=001&dsplTrgtDvsnCode=004"
-            "&saleCmdtDvsnCode=KOR&saleCmdtClstCode=33"
+            f"&saleCmdtDvsnCode=KOR&saleCmdtClstCode={clst_code}"
         )
         resp = _get_with_retry(session, url, headers=api_headers)
         data = resp.json()
@@ -246,7 +263,13 @@ def crawl_kyobo(limit: int = 300) -> list[dict[str, Any]]:
             if sale_id:
                 seen_ids.add(sale_id)
 
-            rank = _parse_int(item.get("prstRnkn")) or ((page - 1) * per_page + idx)
+            # rowNum is the position in the requested list; prstRnkn is the rank within the
+            # whole Computer/IT category even on a sub-category list (equal on the "33" list).
+            rank = (
+                _parse_int(item.get("rowNum"))
+                or _parse_int(item.get("prstRnkn"))
+                or ((page - 1) * per_page + idx)
+            )
             title = _clean_text(item.get("cmdtName"))
             author = _clean_text(item.get("chrcName"))
             publisher = _clean_text(item.get("pbcmName"))
@@ -274,6 +297,8 @@ def crawl_kyobo(limit: int = 300) -> list[dict[str, Any]]:
                     "product_id": sale_id,
                     "url": book_url,
                     "isbn": isbn,
+                    # Kyobo's own sub-category code; "3328…" marks a computer-exam book.
+                    "category_code": str(item.get("saleCmdtClstCode") or ""),
                 }
             )
             if len(books) >= limit:
@@ -287,8 +312,9 @@ def crawl_kyobo(limit: int = 300) -> list[dict[str, Any]]:
     return books[:limit]
 
 
-def crawl_aladin(limit: int = 300) -> list[dict[str, Any]]:
-    """Crawl Aladin Computer/Mobile (CID=351) bestseller list."""
+def crawl_aladin(limit: int = 300, category: str = "it") -> list[dict[str, Any]]:
+    """Crawl Aladin Computer/Mobile bestsellers, or its computer-exam category by sales."""
+    url_template = ALADIN_LIST_URLS[category]
     session = _make_session()
     per_page = 50
     pages = max(1, (limit + per_page - 1) // per_page)
@@ -296,10 +322,7 @@ def crawl_aladin(limit: int = 300) -> list[dict[str, Any]]:
     seen_ids: set[str] = set()
 
     for page in range(1, pages + 1):
-        url = (
-            "https://www.aladin.co.kr/shop/common/wbest.aspx"
-            f"?BestType=Bestseller&BranchType=1&CID=351&page={page}&cnt={per_page}"
-        )
+        url = url_template.format(page=page, per_page=per_page)
         resp = _get_with_retry(session, url)
         soup = BeautifulSoup(resp.text, "lxml")
         boxes = soup.select("div.ss_book_box")
@@ -400,8 +423,8 @@ def crawl_aladin(limit: int = 300) -> list[dict[str, Any]]:
     return books[:limit]
 
 
-def crawl_all(limit: int = 300) -> dict[str, Any]:
-    """Run all 3 bookstore crawlers in isolated try/except blocks."""
+def _crawl_category(category: str, limit: int) -> dict[str, Any]:
+    """Run the 3 store crawlers for one category in isolated try/except blocks."""
     crawlers = {
         "yes24": crawl_yes24,
         "kyobo": crawl_kyobo,
@@ -414,7 +437,7 @@ def crawl_all(limit: int = 300) -> dict[str, Any]:
         started = time.monotonic()
         fetched_at = datetime.now(KST).isoformat(timespec="seconds")
         try:
-            items = fn(limit=limit)
+            items = fn(limit=limit, category=category)
             elapsed = round(time.monotonic() - started, 2)
             results[store] = items
             status[store] = {
@@ -424,10 +447,10 @@ def crawl_all(limit: int = 300) -> dict[str, Any]:
                 "fetched_at": fetched_at,
                 "elapsed_sec": elapsed,
             }
-            logger.info("[%s] collected %d books in %.2fs", store, len(items), elapsed)
+            logger.info("[%s/%s] collected %d books in %.2fs", category, store, len(items), elapsed)
         except Exception as exc:
             elapsed = round(time.monotonic() - started, 2)
-            logger.exception("[%s] crawl failed: %s", store, exc)
+            logger.exception("[%s/%s] crawl failed: %s", category, store, exc)
             results[store] = []
             status[store] = {
                 "ok": False,
@@ -445,8 +468,18 @@ def crawl_all(limit: int = 300) -> dict[str, Any]:
     }
 
 
+def crawl_all(limit: int = 300, exam_limit: int = 100) -> dict[str, Any]:
+    """Crawl the IT lists (top level) and the computer-exam lists (under ``"exam"``)."""
+    result = _crawl_category("it", limit)
+    exam = _crawl_category("exam", exam_limit) if exam_limit > 0 else None
+    if exam is not None:
+        exam["date_kst"] = result["date_kst"]  # keep both categories on the same snapshot day
+        result["exam"] = exam
+    return result
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     summary = crawl_all(limit=300)
-    for k, st in summary["status"].items():
-        print(f"{k}: ok={st['ok']} count={st['count']} elapsed={st['elapsed_sec']}s err={st['error']}")
+    for label, part in (("it", summary), ("exam", summary.get("exam") or {"status": {}})):
+        for k, st in part["status"].items():
+            print(f"{label}/{k}: ok={st['ok']} count={st['count']} elapsed={st['elapsed_sec']}s err={st['error']}")

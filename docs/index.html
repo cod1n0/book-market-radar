@@ -12,7 +12,7 @@
     href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261203-3" />
+  <link rel="stylesheet" href="./styles.css?v=20261203-4" />
 </head>
 <body>
   <!-- Loading (shown while restoring a saved session) -->
@@ -76,6 +76,14 @@
         <span class="status-date"><strong id="meta-date">—</strong> <span id="meta-fetched" class="muted"></span></span>
         <span id="store-badges" class="store-badges" aria-label="3사 수집 상태"></span>
         <button type="button" id="logout-btn" class="text-btn">로그아웃</button>
+      </section>
+
+      <!-- Category switch: IT books / computer exam books -->
+      <section id="category-bar" class="category-bar" aria-label="분야 전환" hidden>
+        <div class="seg" role="group" aria-label="IT 도서와 컴퓨터 수험서 전환">
+          <button type="button" class="seg-btn category-seg-btn is-active" data-category="it" aria-pressed="true">IT 도서</button>
+          <button type="button" class="seg-btn category-seg-btn" data-category="exam" aria-pressed="false">컴퓨터 수험서</button>
+        </div>
       </section>
 
       <!-- Period Control Bar -->
@@ -396,6 +404,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261203-3" defer></script>
+  <script src="./app.js?v=20261203-4" defer></script>
 </body>
 </html>

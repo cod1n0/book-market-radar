@@ -17,6 +17,7 @@ from build_dataset import (  # noqa: E402
     build_datasets,
     classify_topics,
     compute_composite_score,
+    is_exam_book,
     get_iso_week_key,
     get_iso_week_label,
 )
@@ -620,27 +621,63 @@ class TestAggregation(unittest.TestCase):
         adj = adjust_kyobo_ranks([("g1", 1, False), ("e1", 2, True), ("e2", 3, True), ("g2", 4, False), ("g3", 6, False)])
         self.assertEqual(adj, {"g1": 1, "e1": 2, "e2": 3, "g2": 2, "g3": 3})
 
-    def test_kyobo_exam_books_do_not_push_down_general_books(self) -> None:
+    def test_it_category_moves_exam_books_out_and_reranks_kyobo(self) -> None:
         kyobo = [
             _book_entry("kyobo", 1, "2027 시나공 정보처리기사 필기", publisher="길벗", product_id="K1"),
-            _book_entry("kyobo", 2, "2027 이기적 컴퓨터활용능력 1급 필기", publisher="영진닷컴", product_id="K2"),
+            _book_entry("kyobo", 2, "2027 원큐패스 신규 자격 대비", publisher="다락원", product_id="K2"),
             _book_entry("kyobo", 3, "클로드 코드 입문", publisher="한빛미디어", product_id="K3"),
+            _book_entry("kyobo", 4, "된다! 교사를 위한 에듀테크", publisher="이지스퍼블리싱", product_id="K4"),
         ]
-        latest, hist = build_datasets(_make_crawl("2026-12-07", yes24=[], kyobo=kyobo, aladin=[]))
+        kyobo[1]["category_code"] = "33280105"  # Kyobo exam code + "2027 ..." title -> exam
+        kyobo[3]["category_code"] = "33280105"  # Kyobo exam code but a general title -> stays
+        yes24 = [_book_entry("yes24", 1, "클로드 코드 입문", publisher="한빛미디어", product_id="Y3")]
+        latest, hist = build_datasets(_make_crawl("2026-12-07", yes24=yes24, kyobo=kyobo, aladin=[]))
         by_title = {r["title"]: r for r in latest["unified"]}
 
+        self.assertEqual(set(by_title), {"클로드 코드 입문", "된다! 교사를 위한 에듀테크"})
         general = by_title["클로드 코드 입문"]
-        self.assertEqual(general["kyobo_rank"], 3)  # the raw rank is kept for display
+        self.assertEqual(general["kyobo_rank"], 3)  # real rank, shown next to the adjusted one
         self.assertEqual(general["kyobo_rank_adj"], 1)
-        self.assertEqual(general["composite_score"], compute_composite_score(None, 1, None))
-
-        exam = by_title["2027 이기적 컴퓨터활용능력 1급 필기"]
-        self.assertIn("자격증/수험서", exam["tags"])
-        self.assertEqual(exam["kyobo_rank_adj"], 2)  # option A: exam books keep their own rank
+        self.assertEqual(general["yes24_rank"], 1)  # other stores keep their rank
+        self.assertEqual(general["composite_score"], compute_composite_score(1, 1, None))
+        self.assertEqual(by_title["된다! 교사를 위한 에듀테크"]["kyobo_rank_adj"], 2)
+        self.assertEqual(len(latest["raw"]["kyobo"]), 4)  # the raw tab still shows Kyobo's full list
 
         day = hist["days"][-1]
         self.assertEqual(day["sv"], SCORE_VERSION)
-        self.assertEqual({rec["ka"] for rec in day["books"].values()}, {1, 2})
+        self.assertEqual(sorted(rec["ka"] for rec in day["books"].values()), [1, 2])
+
+    def test_exam_category_keeps_lists_as_crawled(self) -> None:
+        kyobo = [
+            _book_entry("kyobo", 1, "2027 시나공 정보처리기사 필기", publisher="길벗", product_id="K1"),
+            _book_entry("kyobo", 2, "2027 이기적 컴퓨터활용능력 1급 필기", publisher="영진닷컴", product_id="K2"),
+        ]
+        yes24 = [_book_entry("yes24", 1, "2027 이기적 컴퓨터활용능력 1급 필기", publisher="영진닷컴", product_id="Y2")]
+        latest, _ = build_datasets(
+            _make_crawl("2026-12-07", yes24=yes24, kyobo=kyobo, aladin=[]), category="exam"
+        )
+        ranked = [(r["title"], r["kyobo_rank"], r["kyobo_rank_adj"]) for r in latest["unified"]]
+        self.assertEqual(
+            ranked,
+            [("2027 이기적 컴퓨터활용능력 1급 필기", 2, 2), ("2027 시나공 정보처리기사 필기", 1, 1)],
+        )
+        # Kyobo files some general books under its exam category; they are dropped there.
+        kyobo_mixed = [
+            _book_entry("kyobo", 1, "된다! 교사를 위한 에듀테크", publisher="이지스퍼블리싱", product_id="K9"),
+            *kyobo,
+        ]
+        for item in kyobo_mixed:
+            item["category_code"] = "33280105"
+        latest, _ = build_datasets(
+            _make_crawl("2026-12-07", yes24=[], kyobo=[dict(b, rank=i + 1) for i, b in enumerate(kyobo_mixed)], aladin=[]),
+            category="exam",
+        )
+        self.assertEqual(
+            sorted((r["kyobo_rank"], r["title"]) for r in latest["unified"]),
+            [(1, "2027 시나공 정보처리기사 필기"), (2, "2027 이기적 컴퓨터활용능력 1급 필기")],
+        )
+        with self.assertRaises(ValueError):
+            build_datasets(_make_crawl("2026-12-07", yes24=[], kyobo=[], aladin=[]), category="nope")
 
     def test_old_history_days_are_rescored(self) -> None:
         kyobo = [
@@ -648,20 +685,33 @@ class TestAggregation(unittest.TestCase):
             _book_entry("kyobo", 2, "클로드 코드 입문", publisher="한빛미디어", product_id="K3"),
         ]
         _, hist = build_datasets(_make_crawl("2026-12-07", yes24=[], kyobo=kyobo, aladin=[]))
-        # Simulate a day stored by the previous formula: no adjusted rank, raw-rank score.
+        # Simulate a day stored by an older version: exam book kept, raw-rank score, no "ka".
         old_day = hist["days"][0]
+        general_id = next(iter(old_day["books"]))
+        exam_id = "isbn:9790000000001"
+        old_day["books"][exam_id] = {"tk": "exam", "ur": 1, "sc": 50.0, "kr": 1}
+        hist["book_meta"][exam_id] = {"title": "2027 시나공 정보처리기사 필기", "tags": ["IT 일반"]}
+        old_day["books"][general_id].update({"ur": 2, "sc": 0.0, "kr": 2})
+        old_day["books"][general_id].pop("ka")
         old_day.pop("sv")
-        for rec in old_day["books"].values():
-            rec.pop("ka")
-            rec["sc"] = 0.0
 
         latest, hist2 = build_datasets(_make_crawl("2026-12-08", yes24=[], kyobo=kyobo, aladin=[]), history=hist)
         rescored = hist2["days"][0]
         self.assertEqual(rescored["sv"], SCORE_VERSION)
-        scores = sorted(rec["sc"] for rec in rescored["books"].values())
-        self.assertEqual(scores, sorted([compute_composite_score(None, 1, None)] * 2))
+        self.assertEqual(set(rescored["books"]), {general_id})  # exam book dropped from the IT history
+        rec = rescored["books"][general_id]
+        self.assertEqual((rec["ka"], rec["ur"]), (1, 1))
+        self.assertEqual(rec["sc"], compute_composite_score(None, 1, None))
         # Day-over-day deltas compare against the rescored unified ranks, so nothing moved.
         self.assertEqual({r["delta_rank"] for r in latest["unified"]}, {0})
+
+    def test_is_exam_book_rules(self) -> None:
+        self.assertTrue(is_exam_book({"title": "2026 에듀윌 전산회계 2급"}, "yes24"))
+        self.assertTrue(is_exam_book({"title": "2027 이기적 SQLD"}, "aladin"))
+        self.assertFalse(is_exam_book({"title": "클로드 코드 입문"}, "kyobo"))
+        coded = {"title": "2027 신규 자격 대비", "category_code": "3328"}
+        self.assertTrue(is_exam_book(coded, "kyobo"))
+        self.assertFalse(is_exam_book(coded, "yes24"))  # the code only means something at Kyobo
 
     def test_iso_week_label_format(self) -> None:
         self.assertEqual(get_iso_week_key("2026-12-02"), "2026-W49")
