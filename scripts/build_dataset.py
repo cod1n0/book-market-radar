@@ -20,7 +20,13 @@ HISTORICAL_PERIOD_RANKING_LIMIT = 200
 ARCHIVED_ROLLUP_RANKING_LIMIT = 50
 TOP_LIMIT = 300
 # Bump when the daily score formula changes so stored history days get rescored.
-SCORE_VERSION = 3
+SCORE_VERSION = 4
+# Per-store weight on rank points. Stores differ in sales volume, so the same rank is not
+# worth the same everywhere. Aladin is the smallest of the three (its sales points run
+# 2-4x below YES24's sales index for the same book); the exact ratio cannot be read off
+# the data because each store defines its index differently, so this is a chosen value.
+STORE_WEIGHTS = {"yes24": 1.0, "kyobo": 1.0, "aladin": 0.7}
+MULTI_STORE_BONUS = {3: 22.0, 2: 10.0}
 EXAM_TOPIC = "자격증/수험서"
 KYOBO_EXAM_CLST_PREFIX = "3328"  # Kyobo 컴퓨터/IT > 컴퓨터 수험서
 CATEGORIES = ("it", "exam")
@@ -148,14 +154,19 @@ def compute_composite_score(
     kyobo_rank: int | None,
     aladin_rank: int | None,
 ) -> float:
-    """Transparent 0-100 composite score combining 3-store rank points + multi-store consensus bonus."""
-    ranks = [r for r in (yes24_rank, kyobo_rank, aladin_rank) if r is not None]
-    if not ranks:
+    """0-100 score: weighted per-store rank points + multi-store consensus bonus.
+
+    Scaled so rank 1 at all three stores is 100 (with equal weights this is the original
+    ``(points + bonus) / 3.22``).
+    """
+    ranks = {"yes24": yes24_rank, "kyobo": kyobo_rank, "aladin": aladin_rank}
+    present = {store: r for store, r in ranks.items() if r is not None}
+    if not present:
         return 0.0
-    pts = sum(_rank_points(r) for r in ranks)
-    store_count = len(ranks)
-    bonus = 22.0 if store_count == 3 else (10.0 if store_count == 2 else 0.0)
-    return round(min(100.0, (pts + bonus) / 3.22), 1)
+    pts = sum(STORE_WEIGHTS[store] * _rank_points(r) for store, r in present.items())
+    bonus = MULTI_STORE_BONUS.get(len(present), 0.0)
+    max_total = 100.0 * sum(STORE_WEIGHTS.values()) + MULTI_STORE_BONUS[3]
+    return round(min(100.0, (pts + bonus) / max_total * 100.0), 1)
 
 
 def adjust_kyobo_ranks(entries: list[tuple[Any, int, bool]]) -> dict[Any, int]:

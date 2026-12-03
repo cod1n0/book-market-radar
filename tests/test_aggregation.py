@@ -13,6 +13,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 from build_dataset import (  # noqa: E402
     MAX_HISTORY_DAYS,
     SCORE_VERSION,
+    STORE_WEIGHTS,
     adjust_kyobo_ranks,
     build_datasets,
     classify_topics,
@@ -245,6 +246,15 @@ class TestAggregation(unittest.TestCase):
     def test_composite_score_bounds(self) -> None:
         self.assertEqual(compute_composite_score(1, 1, 1), 100.0)
         self.assertGreater(compute_composite_score(10, 10, 10), compute_composite_score(10, None, None))
+
+    def test_store_weights_make_aladin_rank_count_less(self) -> None:
+        kyobo_only = compute_composite_score(None, 1, None)
+        yes24_only = compute_composite_score(1, None, None)
+        aladin_only = compute_composite_score(None, None, 1)
+        self.assertEqual(kyobo_only, yes24_only)
+        self.assertAlmostEqual(aladin_only / kyobo_only, STORE_WEIGHTS["aladin"], delta=0.01)
+        # Kyobo #1 + YES24 #1 beats Kyobo #1 + Aladin #1.
+        self.assertGreater(compute_composite_score(1, 1, None), compute_composite_score(None, 1, 1))
         self.assertIn("AI/LLM", classify_topics("모두를 위한 챗GPT 활용법"))
         self.assertEqual(MAX_HISTORY_DAYS, 365)
 
