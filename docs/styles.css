@@ -991,30 +991,53 @@ th.sort-desc .th-sub {
   white-space: nowrap;
 }
 
-.matrix-table .col-rank,
-.matrix-book-col {
+/* Freeze panes: the table scrolls inside its own box so the header row can stick on
+   vertical scroll; columns up to 추이 get .is-frozen (left offsets set in app.js). */
+.matrix-wrap {
+  max-height: calc(100vh - 96px);
+  max-height: calc(100dvh - 96px);
+  overflow: auto;
+}
+
+.matrix-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--paper);
+  box-shadow: 0 1px 0 var(--band);
+}
+
+.matrix-table .is-frozen {
   position: sticky;
   z-index: 1;
   background: var(--paper);
 }
 
+.matrix-table thead th.is-frozen {
+  z-index: 3;
+}
+
+.matrix-table .is-frozen-last {
+  box-shadow: 1px 0 0 var(--band);
+}
+
+.matrix-table thead th.is-frozen-last {
+  box-shadow: 1px 0 0 var(--band), 0 1px 0 var(--band);
+}
+
 .matrix-table .col-rank {
-  left: 0;
   width: 56px;
   min-width: 56px;
   max-width: 56px;
 }
 
 .matrix-book-col {
-  left: 56px;
   min-width: 220px;
   max-width: 300px;
   white-space: normal !important;
-  box-shadow: 1px 0 0 var(--band);
 }
 
-.clickable-row:hover .col-rank,
-.clickable-row:hover .matrix-book-col {
+.clickable-row:hover .is-frozen {
   background: var(--wash);
 }
 
@@ -1438,7 +1461,6 @@ th.sort-desc .th-sub {
   }
 
   .matrix-book-col {
-    left: 40px;
     min-width: 140px;
     max-width: 160px;
   }

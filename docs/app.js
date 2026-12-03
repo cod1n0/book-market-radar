@@ -1098,18 +1098,45 @@ function renderMatrixRankingTable(period) {
     .join("");
 
   renderPagination(totalPages);
+  freezeMatrixColumns();
   scrollMatrixToSelected();
+}
+
+// Freeze panes: the header row sticks on vertical scroll (CSS), and every column up to 추이
+// sticks on horizontal scroll. Column widths depend on content, so the left offsets are
+// measured after rendering. Returns the frozen width.
+const MATRIX_FROZEN_COLS = 5; // 순위, 도서, 변동, 주제, 추이
+function freezeMatrixColumns() {
+  const table = $("matrix-table");
+  const headCells = [...table.querySelectorAll("thead tr:first-child th")].slice(0, MATRIX_FROZEN_COLS);
+  table.querySelectorAll(".is-frozen").forEach((el) => {
+    el.classList.remove("is-frozen", "is-frozen-last");
+    el.style.left = "";
+  });
+  let left = 0;
+  const lefts = headCells.map((th) => {
+    const at = left;
+    left += th.offsetWidth; // hidden (display:none) columns measure 0
+    return at;
+  });
+  const lastVisible = headCells.reduce((last, th, i) => (th.offsetWidth ? i : last), -1);
+  table.querySelectorAll("tr").forEach((tr) => {
+    [...tr.children].slice(0, MATRIX_FROZEN_COLS).forEach((cell, i) => {
+      if (cell.colSpan > 1) return;
+      cell.classList.add("is-frozen");
+      if (i === lastVisible) cell.classList.add("is-frozen-last");
+      cell.style.left = `${lefts[i]}px`;
+    });
+  });
+  return left;
 }
 
 function scrollMatrixToSelected() {
   const wrap = $("matrix-table-wrap");
   const th = wrap.querySelector("th.is-selected-period");
   if (!th) return;
-  // rank + book columns are sticky on the left edge
-  const stickyRight = [...wrap.querySelectorAll("thead th.col-rank, thead th.matrix-book-col")].reduce(
-    (sum, el) => sum + el.offsetWidth,
-    0
-  );
+  // columns up to 추이 are frozen on the left edge
+  const stickyRight = [...wrap.querySelectorAll("thead th.is-frozen")].reduce((sum, el) => sum + el.offsetWidth, 0);
   const thLeft = th.offsetLeft;
   const thRight = thLeft + th.offsetWidth;
   if (thRight > wrap.scrollLeft + wrap.clientWidth) {
@@ -2249,7 +2276,10 @@ function bindEvents() {
   window.addEventListener("resize", () => {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
-      if (!$("matrix-table-wrap").hidden) scrollMatrixToSelected();
+      if (!$("matrix-table-wrap").hidden) {
+        freezeMatrixColumns();
+        scrollMatrixToSelected();
+      }
     }, 150);
   });
 
