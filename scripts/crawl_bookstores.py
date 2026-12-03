@@ -1,7 +1,21 @@
 """3-bookstore (YES24, Kyobo, Aladin) Computer/IT bestseller crawler.
 
-Collects Top 300 Computer/IT books per bookstore, plus each store's computer-exam
-(certification) list as a separate category, using list pages / public JSON endpoints.
+Daily run: each store's *daily* list for one sales day (the day before the run):
+YES24 일별 베스트, Kyobo 온라인 일간, Aladin 어제 베스트. The computer-exam lists are
+collected the same way as a separate category.
+
+Weekly: each store's *weekly* list for one Monday–Sunday week. YES24 (전주 월~일) and
+Aladin (월~일, numbered within the month) publish fixed calendar weeks; Kyobo's weekly
+list is a rolling 7 days ending the day before ``ymw``, so it is requested with
+``ymw`` = the Monday after the week to get the same Monday–Sunday window.
+
+Monthly: each store's *monthly* list for one finished calendar month (YES24 월별 베스트,
+Kyobo 월간 ``period=003``, Aladin 월간 베스트). YES24's current month keeps accumulating, so
+a month is collected once it has ended, and fetched again until the sales day is 5+ days
+past its end (until then it is marked provisional).
+
+Every list is checked against the date the store says it covers; a store that has not
+published the requested day/week yet returns an empty list instead of another period.
 Each store runs in an isolated try/except block so one failure never breaks the run.
 """
 
@@ -10,7 +24,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from typing import Any
 
 import requests
@@ -33,15 +47,45 @@ logger = logging.getLogger(__name__)
 YES24_CATEGORIES = {"it": "001001003", "exam": "001001015025"}  # IT 모바일 / 수험서 자격증 > 컴퓨터 수험서
 KYOBO_CATEGORIES = {"it": "33", "exam": "3328"}  # 컴퓨터/IT / 컴퓨터/IT > 컴퓨터 수험서
 KYOBO_EXAM_CLST_PREFIX = KYOBO_CATEGORIES["exam"]
-ALADIN_LIST_URLS = {
-    # 컴퓨터/모바일 weekly bestseller
-    "it": "https://www.aladin.co.kr/shop/common/wbest.aspx?BestType=Bestseller&BranchType=1&CID=351&page={page}&cnt={per_page}",
-    # 수험서/자격증 > 컴퓨터 활용능력 has no bestseller page; list it by sales (SortOrder=2)
-    "exam": (
-        "https://www.aladin.co.kr/shop/wbrowse.aspx?CID=35777&BrowseTarget=List"
-        "&ViewRowsCount={per_page}&ViewType=Detail&SortOrder=2&page={page}"
-    ),
-}
+ALADIN_IT_CID = "351"  # 컴퓨터/모바일
+# 수험서/자격증 > 컴퓨터 활용능력 has no bestseller page; list it by sales (SortOrder=2).
+# This list has no period, so the exam category's Aladin column is "current sales order".
+ALADIN_EXAM_URL = (
+    "https://www.aladin.co.kr/shop/wbrowse.aspx?CID=35777&BrowseTarget=List"
+    "&ViewRowsCount={per_page}&ViewType=Detail&SortOrder=2&page={page}"
+)
+
+
+class PeriodUnavailable(Exception):
+    """The store has not published the requested day/week (or returned a different one)."""
+
+
+def data_date_for_run(now: datetime | None = None) -> date:
+    """Sales day a run collects: yesterday in KST (all three daily lists cover the previous day)."""
+    now = now or datetime.now(KST)
+    return now.astimezone(KST).date() - timedelta(days=1)
+
+
+def week_start_of(d: date) -> date:
+    return d - timedelta(days=d.weekday())
+
+
+def latest_complete_week_start(data_date: date) -> date:
+    """Monday of the latest Monday–Sunday week that ended on or before ``data_date``."""
+    sunday = data_date - timedelta(days=(data_date.weekday() + 1) % 7)
+    return sunday - timedelta(days=6)
+
+
+def aladin_week_params(week_start: date) -> tuple[int, int, int]:
+    """(Year, Month, Week) Aladin uses for a Monday–Sunday week.
+
+    Aladin numbers weeks within a month, the week holding the 1st being week 1, and lists a
+    week that spans two months under both (e.g. 2026-10 week 5 == 2026-11 week 1). Use the
+    month of the Sunday.
+    """
+    sunday = week_start + timedelta(days=6)
+    first = sunday.replace(day=1)
+    return sunday.year, sunday.month, (sunday.day - 1 + first.weekday()) // 7 + 1
 
 
 def _clean_text(text: str | None) -> str:
@@ -131,8 +175,46 @@ def _get_with_retry(
     raise last_exc
 
 
-def crawl_yes24(limit: int = 300, category: str = "it") -> list[dict[str, Any]]:
-    """Crawl a YES24 bestseller list (IT/Mobile or computer exam) directly from list pages."""
+def _check_period(day: date | None, week_start: date | None, month: date | None) -> None:
+    if sum(x is not None for x in (day, week_start, month)) != 1:
+        raise ValueError("pass exactly one of day / week_start / month")
+
+
+def _yes24_selected(soup: BeautifulSoup, sel_id: str) -> int | None:
+    opt = soup.select_one(f"select#{sel_id} option[selected]")
+    return _parse_int(opt.get("value")) if opt else None
+
+
+def _yes24_week_no(soup: BeautifulSoup, week_start: date) -> str | None:
+    """weekNo whose option label starts with the week's Monday, e.g. "11월 23일 ~ 11월 29일"."""
+    want = (week_start.month, week_start.day)
+    for opt in soup.select("select#scope_week option"):
+        m = re.match(r"^(\d{1,2})월\s*(\d{1,2})일", _clean_text(opt.get_text()))
+        if m and (int(m.group(1)), int(m.group(2))) == want:
+            return (opt.get("value") or "").strip() or None
+    return None
+
+
+YES24_CONTENTS_URL = (
+    "https://www.yes24.com/product/category/BestSellerContents?categoryNumber={cat}&goodsStatGb=06"
+)
+
+
+def crawl_yes24(
+    limit: int = 300,
+    category: str = "it",
+    *,
+    day: date | None = None,
+    week_start: date | None = None,
+    month: date | None = None,
+) -> list[dict[str, Any]]:
+    """Crawl YES24 일별 (``day``), 주별 (``week_start``) or 월별 (``month``) 베스트.
+
+    Uses the list fragment the bestseller pages load (``BestSellerContents``), which honours
+    past years, and checks the year/month/day/week it says it shows: YES24 answers a period
+    it does not have with its latest one.
+    """
+    _check_period(day, week_start, month)
     category_number = YES24_CATEGORIES[category]
     session = _make_session()
     page_size = 100
@@ -140,13 +222,32 @@ def crawl_yes24(limit: int = 300, category: str = "it") -> list[dict[str, Any]]:
     books: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
 
+    base = YES24_CONTENTS_URL.format(cat=category_number)
+    if day is not None:
+        list_url = f"{base}&bestType=DAY_BESTSELLER&type=day&saleYear={day.year}&saleMonth={day.month}&saleDts={day.isoformat()}"
+        expect = {"scope_year": day.year, "scope_month": day.month, "scope_day": day.day}
+    elif month is not None:
+        list_url = f"{base}&bestType=MONTH_BESTSELLER&type=month&saleYear={month.year}&saleMonth={month.month}"
+        expect = {"scope_year": month.year, "scope_month": month.month}
+    else:
+        # YES24 files a week under the year of its Sunday; read that year's week selector
+        # to find the weekNo (e.g. 1196 = "11월 23일 ~ 11월 29일").
+        sunday = week_start + timedelta(days=6)  # type: ignore[operator]
+        probe = _get_with_retry(session, f"{base}&bestType=WEEK_BESTSELLER&type=week&saleYear={sunday.year}&pageNumber=1&pageSize=1")
+        week_no = _yes24_week_no(BeautifulSoup(probe.text, "lxml"), week_start)  # type: ignore[arg-type]
+        if not week_no:
+            raise PeriodUnavailable(f"YES24 has no weekly list for the week of {week_start}")
+        list_url = f"{base}&bestType=WEEK_BESTSELLER&type=week&saleYear={sunday.year}&weekNo={week_no}"
+        expect = {"scope_year": sunday.year, "scope_week": int(week_no)}
+
     for page in range(1, pages + 1):
-        url = (
-            "https://www.yes24.com/Product/Category/BestSeller"
-            f"?categoryNumber={category_number}&pageNumber={page}&pageSize={page_size}"
-        )
+        url = f"{list_url}&pageNumber={page}&pageSize={page_size}"
         resp = _get_with_retry(session, url)
         soup = BeautifulSoup(resp.text, "lxml")
+        if page == 1:
+            shown = {k: _yes24_selected(soup, k) for k in expect}
+            if shown != expect:
+                raise PeriodUnavailable(f"YES24 list shows {shown}, not {expect}")
         items = soup.select("#yesBestList > li[data-goods-no]")
         if not items:
             items = soup.select("#yesBestList > li")
@@ -229,9 +330,33 @@ def crawl_yes24(limit: int = 300, category: str = "it") -> list[dict[str, Any]]:
     return books[:limit]
 
 
-def crawl_kyobo(limit: int = 300, category: str = "it") -> list[dict[str, Any]]:
-    """Crawl Kyobo online weekly bestsellers (Computer/IT ``33`` or its computer-exam ``3328``)."""
+def crawl_kyobo(
+    limit: int = 300,
+    category: str = "it",
+    *,
+    day: date | None = None,
+    week_start: date | None = None,
+    month: date | None = None,
+) -> list[dict[str, Any]]:
+    """Crawl Kyobo online bestsellers (Computer/IT ``33`` or its computer-exam ``3328``).
+
+    ``day``: 일간 list for that sales day (period=001, ymw=day).
+    ``week_start``: 주간 list for that Monday–Sunday week. Kyobo's weekly list covers the 7
+    days before ``ymw``, so ymw = the following Monday.
+    ``month``: 월간 list for that calendar month (period=003, ymw=YYYYMM; finished months only).
+    """
+    _check_period(day, week_start, month)
     clst_code = KYOBO_CATEGORIES[category]
+    if day is not None:
+        period, ymw = "001", day.strftime("%Y%m%d")
+        expected_ymw = ymw
+    elif month is not None:
+        period, ymw = "003", month.strftime("%Y%m")
+        expected_ymw = ymw
+    else:
+        week_end = week_start + timedelta(days=6)  # type: ignore[operator]
+        period, ymw = "002", (week_end + timedelta(days=1)).strftime("%Y%m%d")
+        expected_ymw = week_start.strftime("%Y%m%d") + week_end.strftime("%Y%m%d")  # type: ignore[union-attr]
     session = _make_session()
     per_page = 50
     pages = max(1, (limit + per_page - 1) // per_page)
@@ -246,7 +371,7 @@ def crawl_kyobo(limit: int = 300, category: str = "it") -> list[dict[str, Any]]:
     for page in range(1, pages + 1):
         url = (
             "https://product.kyobobook.co.kr/api/gw/best/best-seller/online"
-            f"?page={page}&per={per_page}&period=002"
+            f"?page={page}&per={per_page}&period={period}&ymw={ymw}"
             "&dsplDvsnCode=001&dsplTrgtDvsnCode=004"
             f"&saleCmdtDvsnCode=KOR&saleCmdtClstCode={clst_code}"
         )
@@ -255,6 +380,10 @@ def crawl_kyobo(limit: int = 300, category: str = "it") -> list[dict[str, Any]]:
         items = (data.get("data") or {}).get("bestSeller") or []
         if not items:
             break
+        # Kyobo answers a day/week it has not published with its latest list; reject that.
+        shown = str(items[0].get("ymw") or "")
+        if shown and shown != expected_ymw:
+            raise PeriodUnavailable(f"Kyobo list covers {shown}, not {expected_ymw}")
 
         for idx, item in enumerate(items, start=1):
             sale_id = str(item.get("saleCmdtid") or item.get("saleCmdtId") or "").strip()
@@ -312,9 +441,42 @@ def crawl_kyobo(limit: int = 300, category: str = "it") -> list[dict[str, Any]]:
     return books[:limit]
 
 
-def crawl_aladin(limit: int = 300, category: str = "it") -> list[dict[str, Any]]:
-    """Crawl Aladin Computer/Mobile bestsellers, or its computer-exam category by sales."""
-    url_template = ALADIN_LIST_URLS[category]
+def crawl_aladin(
+    limit: int = 300,
+    category: str = "it",
+    *,
+    day: date | None = None,
+    week_start: date | None = None,
+    month: date | None = None,
+) -> list[dict[str, Any]]:
+    """Crawl Aladin 컴퓨터/모바일 어제 베스트 (``day``), 주간 (``week_start``) or 월간 (``month``) 베스트.
+
+    Aladin's daily list is always "yesterday" and has no date parameter, so ``day`` must be
+    yesterday. The exam category has no bestseller page and uses the sales-ordered list.
+    """
+    _check_period(day, week_start, month)
+    if category != "it":
+        if day is None:
+            raise PeriodUnavailable("Aladin has no weekly/monthly computer-exam list")
+        url_template = ALADIN_EXAM_URL
+    elif day is not None:
+        if day != data_date_for_run():
+            raise PeriodUnavailable("Aladin's daily list only covers yesterday")
+        url_template = (
+            "https://www.aladin.co.kr/shop/common/wbest.aspx?BestType=DailyBest&BranchType=1"
+            f"&CID={ALADIN_IT_CID}" "&page={page}&cnt={per_page}"
+        )
+    elif month is not None:
+        url_template = (
+            "https://www.aladin.co.kr/shop/common/wbest.aspx?BestType=MonthlyBest&BranchType=1"
+            f"&CID={ALADIN_IT_CID}&Year={month.year}&Month={month.month}" "&page={page}&cnt={per_page}"
+        )
+    else:
+        y, m, w = aladin_week_params(week_start)  # type: ignore[arg-type]
+        url_template = (
+            "https://www.aladin.co.kr/shop/common/wbest.aspx?BestType=Bestseller&BranchType=1"
+            f"&CID={ALADIN_IT_CID}&Year={y}&Month={m}&Week={w}" "&page={page}&cnt={per_page}"
+        )
     session = _make_session()
     per_page = 50
     pages = max(1, (limit + per_page - 1) // per_page)
@@ -423,8 +585,15 @@ def crawl_aladin(limit: int = 300, category: str = "it") -> list[dict[str, Any]]
     return books[:limit]
 
 
-def _crawl_category(category: str, limit: int) -> dict[str, Any]:
-    """Run the 3 store crawlers for one category in isolated try/except blocks."""
+def _crawl_category(
+    category: str,
+    limit: int,
+    *,
+    day: date | None = None,
+    week_start: date | None = None,
+    month: date | None = None,
+) -> dict[str, Any]:
+    """Run the 3 store crawlers for one category and one day/week in isolated try/except blocks."""
     crawlers = {
         "yes24": crawl_yes24,
         "kyobo": crawl_kyobo,
@@ -432,12 +601,13 @@ def _crawl_category(category: str, limit: int) -> dict[str, Any]:
     }
     results: dict[str, list[dict[str, Any]]] = {}
     status: dict[str, dict[str, Any]] = {}
+    label = f"{category}/" + (f"day {day}" if day else f"week {week_start}" if week_start else f"month {month:%Y-%m}")
 
     for store, fn in crawlers.items():
         started = time.monotonic()
         fetched_at = datetime.now(KST).isoformat(timespec="seconds")
         try:
-            items = fn(limit=limit, category=category)
+            items = fn(limit=limit, category=category, day=day, week_start=week_start, month=month)
             elapsed = round(time.monotonic() - started, 2)
             results[store] = items
             status[store] = {
@@ -447,10 +617,21 @@ def _crawl_category(category: str, limit: int) -> dict[str, Any]:
                 "fetched_at": fetched_at,
                 "elapsed_sec": elapsed,
             }
-            logger.info("[%s/%s] collected %d books in %.2fs", category, store, len(items), elapsed)
+            logger.info("[%s/%s] collected %d books in %.2fs", label, store, len(items), elapsed)
+        except PeriodUnavailable as exc:
+            elapsed = round(time.monotonic() - started, 2)
+            logger.warning("[%s/%s] not published: %s", label, store, exc)
+            results[store] = []
+            status[store] = {
+                "ok": False,
+                "count": 0,
+                "error": f"PeriodUnavailable: {exc}",
+                "fetched_at": fetched_at,
+                "elapsed_sec": elapsed,
+            }
         except Exception as exc:
             elapsed = round(time.monotonic() - started, 2)
-            logger.exception("[%s/%s] crawl failed: %s", category, store, exc)
+            logger.exception("[%s/%s] crawl failed: %s", label, store, exc)
             results[store] = []
             status[store] = {
                 "ok": False,
@@ -462,24 +643,75 @@ def _crawl_category(category: str, limit: int) -> dict[str, Any]:
 
     return {
         "fetched_at": datetime.now(KST).isoformat(timespec="seconds"),
-        "date_kst": datetime.now(KST).strftime("%Y-%m-%d"),
         "status": status,
         "stores": results,
     }
 
 
-def crawl_all(limit: int = 300, exam_limit: int = 100) -> dict[str, Any]:
-    """Crawl the IT lists (top level) and the computer-exam lists (under ``"exam"``)."""
-    result = _crawl_category("it", limit)
-    exam = _crawl_category("exam", exam_limit) if exam_limit > 0 else None
+def crawl_all(limit: int = 300, exam_limit: int = 100, *, day: date | None = None) -> dict[str, Any]:
+    """Crawl one sales day's daily lists: IT at the top level, computer-exam under ``"exam"``.
+
+    ``day`` defaults to yesterday (KST), the day all three stores' daily lists cover.
+    ``date_kst`` in the result is that sales day, not the run date.
+    """
+    day = day or data_date_for_run()
+    result = _crawl_category("it", limit, day=day)
+    result["date_kst"] = day.isoformat()
+    exam = _crawl_category("exam", exam_limit, day=day) if exam_limit > 0 else None
     if exam is not None:
-        exam["date_kst"] = result["date_kst"]  # keep both categories on the same snapshot day
+        exam["date_kst"] = result["date_kst"]
         result["exam"] = exam
     return result
+
+
+MONTHLY_PUBLISH_LAG_DAYS = 5  # a month's lists count as final 5+ days after it ends
+
+
+def month_end_of(month: date) -> date:
+    return (month.replace(day=1) + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+
+
+def latest_finished_month(data_date: date) -> date:
+    """First day of the latest calendar month that ended on or before ``data_date``.
+
+    YES24's 월별 베스트 keeps adding to the current month, so only finished months are used.
+    """
+    if month_end_of(data_date) == data_date:
+        return data_date.replace(day=1)
+    return (data_date.replace(day=1) - timedelta(days=1)).replace(day=1)
+
+
+def is_month_final(month: date, data_date: date) -> bool:
+    """A month's lists are final once the sales day is ``MONTHLY_PUBLISH_LAG_DAYS``+ days past its end
+    (stores may still settle the last days); earlier fetches are provisional and fetched again."""
+    return data_date >= month_end_of(month) + timedelta(days=MONTHLY_PUBLISH_LAG_DAYS)
+
+
+def crawl_month(month: date, limit: int = 300, *, final: bool = True) -> dict[str, Any]:
+    """Crawl the IT monthly lists of the three stores for one finished calendar month."""
+    month = month.replace(day=1)
+    result = _crawl_category("it", limit, month=month)
+    result["month_start"] = month.isoformat()
+    result["month_end"] = month_end_of(month).isoformat()
+    result["final"] = final
+    return result
+
+
+def crawl_week(week_start: date, limit: int = 300) -> dict[str, Any]:
+    """Crawl the IT weekly lists of the three stores for one Monday–Sunday week."""
+    if week_start.weekday() != 0:
+        raise ValueError(f"week_start must be a Monday: {week_start}")
+    result = _crawl_category("it", limit, week_start=week_start)
+    result["week_start"] = week_start.isoformat()
+    result["week_end"] = (week_start + timedelta(days=6)).isoformat()
+    return result
+
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     summary = crawl_all(limit=300)
-    for label, part in (("it", summary), ("exam", summary.get("exam") or {"status": {}})):
+    week = crawl_week(latest_complete_week_start(data_date_for_run()))
+    parts = (("day/it", summary), ("day/exam", summary.get("exam") or {"status": {}}), ("week/it", week))
+    for label, part in parts:
         for k, st in part["status"].items():
             print(f"{label}/{k}: ok={st['ok']} count={st['count']} elapsed={st['elapsed_sec']}s err={st['error']}")

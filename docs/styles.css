@@ -1296,6 +1296,32 @@ th.sort-desc .th-sub {
   max-width: 100%;
 }
 
+.sales-panel + .sales-panel {
+  margin-top: 14px;
+}
+
+.sales-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 12px;
+  font-size: 0.85rem;
+  margin-bottom: 2px;
+}
+
+.sales-panel-val {
+  font-variant-numeric: tabular-nums;
+}
+
+.sales-panel-val .is-up {
+  color: var(--up);
+}
+
+.sales-panel-val .is-down {
+  color: var(--down);
+}
+
 .modal-links {
   display: flex;
   flex-wrap: wrap;

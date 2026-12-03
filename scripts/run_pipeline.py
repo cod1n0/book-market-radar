@@ -1,4 +1,10 @@
-"""Main pipeline: crawl 3 bookstores -> merge with 365-day history & period rollups -> write AES-256-GCM bundles."""
+"""Main pipeline: crawl 3 bookstores -> merge with 365-day history & period rollups -> write AES-256-GCM bundles.
+
+Each run collects yesterday's daily lists (the day snapshot) and, when missing, the stores'
+weekly lists for the latest finished Monday–Sunday week (plus up to ``--backfill-weeks``
+earlier weeks not yet in the history), and the monthly lists of the latest finished month
+once the sales day is 5+ days past its end (plus up to ``--backfill-months`` earlier months).
+"""
 
 from __future__ import annotations
 
@@ -6,7 +12,9 @@ import argparse
 import logging
 import os
 import sys
+from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -15,11 +23,63 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from build_dataset import (  # noqa: E402
     build_datasets,
+    drop_pre_daily_list_history,
     load_existing_history,
     load_watchlist,
     save_encrypted_outputs,
 )
-from crawl_bookstores import crawl_all  # noqa: E402
+from crawl_bookstores import (  # noqa: E402
+    crawl_all,
+    crawl_month,
+    crawl_week,
+    is_month_final,
+    latest_complete_week_start,
+    latest_finished_month,
+)
+
+
+def _periods_to_crawl(stored: list[dict[str, Any]], latest: date, backfill: int, step: Any) -> list[date]:
+    """Period starts to fetch, oldest first: the latest until every store has it, older ones if missing."""
+    have = {x.get("start"): x for x in stored}
+    todo: list[date] = []
+    for back in range(max(backfill, 0), -1, -1):
+        start = step(latest, back)
+        snap = have.get(start.isoformat())
+        if snap is None:
+            todo.append(start)
+        elif snap.get("final") is False:
+            todo.append(start)  # provisional month: fetch again until it has settled
+        elif back == 0 and not all(st.get("ok") for st in (snap.get("status") or {}).values()):
+            todo.append(start)
+    return todo
+
+
+def _months_back(month: date, n: int) -> date:
+    index = month.year * 12 + month.month - 1 - n
+    return date(index // 12, index % 12 + 1, 1)
+
+
+def months_to_crawl(history: dict[str, Any], data_date: date, backfill_months: int) -> list[date]:
+    """First days of the months whose monthly lists to fetch this run, oldest first.
+
+    The latest finished month is fetched as soon as it ends, and again every run until it is
+    final (5+ days past its end) and every store has it.
+    """
+    return _periods_to_crawl(history.get("months") or [], latest_finished_month(data_date), backfill_months, _months_back)
+
+
+def weeks_to_crawl(history: dict[str, Any], data_date: date, backfill_weeks: int) -> list[date]:
+    """Mondays of the weeks whose weekly lists to fetch this run, oldest first.
+
+    The latest finished week is fetched until every store has published it; earlier weeks
+    (back to ``backfill_weeks``) only when the history has no snapshot for them.
+    """
+    return _periods_to_crawl(
+        history.get("weeks") or [],
+        latest_complete_week_start(data_date),
+        backfill_weeks,
+        lambda ws, n: ws - timedelta(weeks=n),
+    )
 
 
 def main() -> int:
@@ -30,6 +90,18 @@ def main() -> int:
         type=int,
         default=100,
         help="Top N computer-exam books per bookstore, shown as a separate category (0 disables)",
+    )
+    parser.add_argument(
+        "--backfill-weeks",
+        type=int,
+        default=8,
+        help="Also fetch this many earlier weeks' weekly lists when they are missing (default: 8)",
+    )
+    parser.add_argument(
+        "--backfill-months",
+        type=int,
+        default=6,
+        help="Also fetch this many earlier months' monthly lists when they are missing (default: 6)",
     )
     parser.add_argument(
         "--data-dir",
@@ -64,6 +136,10 @@ def main() -> int:
             type(exc).__name__,
         )
         return 3
+    # One-time reset: history before the switch to daily lists holds weekly/rolling lists.
+    if existing_history.get("days") and existing_history.get("sources") is None:
+        logging.warning("Dropping %d snapshot days collected from weekly/rolling lists.", len(existing_history["days"]))
+    existing_history = drop_pre_daily_list_history(existing_history)
 
     crawl_result = crawl_all(limit=args.limit, exam_limit=args.exam_limit)
     ok_stores = [name for name, st in crawl_result["status"].items() if st["ok"]]
@@ -71,11 +147,22 @@ def main() -> int:
         logging.error("All 3 bookstores failed to return data; aborting without overwriting bundles.")
         return 2
 
+    data_date = date.fromisoformat(crawl_result["date_kst"])
+    weekly_crawls = [
+        crawl_week(ws, limit=args.limit) for ws in weeks_to_crawl(existing_history, data_date, args.backfill_weeks)
+    ]
+    monthly_crawls = [
+        crawl_month(m, limit=args.limit, final=is_month_final(m, data_date))
+        for m in months_to_crawl(existing_history, data_date, args.backfill_months)
+    ]
+
     watchlist = load_watchlist(args.watchlist)
     latest_payload, updated_history = build_datasets(
         crawl_result,
         history=existing_history,
         watchlist=watchlist,
+        weekly_crawls=weekly_crawls,
+        monthly_crawls=monthly_crawls,
     )
 
     # Computer-exam books: a separate category with its own history under history["exam"].
@@ -106,7 +193,7 @@ def main() -> int:
     kpi = latest_payload["kpi"]
     periods = latest_payload.get("periods") or {}
     logging.info(
-        "Date (KST): %s | History days: %d | Periods (D/W/M): %d/%d/%d",
+        "Data date (KST): %s | History days: %d | Periods (D/W/M): %d/%d/%d",
         latest_payload["date_kst"],
         latest_payload["history_days_count"],
         len((periods.get("daily") or {}).get("order") or []),
@@ -114,10 +201,14 @@ def main() -> int:
         len((periods.get("monthly") or {}).get("order") or []),
     )
     store_status = [("it", n, st) for n, st in crawl_result["status"].items()]
+    for wc in weekly_crawls:
+        store_status += [(f"wk {wc['week_start']}", n, st) for n, st in wc["status"].items()]
+    for mc in monthly_crawls:
+        store_status += [(f"mo {mc['month_start'][:7]}", n, st) for n, st in mc["status"].items()]
     store_status += [("exam", n, st) for n, st in ((exam_crawl or {}).get("status") or {}).items()]
     for category, store_name, st in store_status:
         logging.info(
-            "Store %-4s/%-6s | ok=%s | count=%3d | elapsed=%.2fs | err=%s",
+            "Store %-4s / %-6s | ok=%s | count=%3d | elapsed=%.2fs | err=%s",
             category,
             store_name,
             st["ok"],

@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: "43 21 * * *" # Daily 06:43 KST (off the hour to avoid GitHub schedule congestion)
   workflow_dispatch:
+    inputs:
+      backfill_weeks:
+        description: "Earlier weeks of weekly lists to fill when missing (default 8)"
+        required: false
+        default: "8"
+      backfill_months:
+        description: "Earlier months of monthly lists to fill when missing (default 6)"
+        required: false
+        default: "6"
 
 permissions:
   contents: write
@@ -33,8 +42,10 @@ jobs:
       - name: Run 3-bookstore crawler and encrypted build
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          BACKFILL_WEEKS: ${{ inputs.backfill_weeks || '8' }}
+          BACKFILL_MONTHS: ${{ inputs.backfill_months || '6' }}
         run: |
-          python scripts/run_pipeline.py --limit 300
+          python scripts/run_pipeline.py --limit 300 --backfill-weeks "$BACKFILL_WEEKS" --backfill-months "$BACKFILL_MONTHS"
 
       - name: Commit and push encrypted bundles if changed
         run: |

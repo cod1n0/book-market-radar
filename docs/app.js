@@ -379,11 +379,28 @@ function getBookLinks(book) {
   };
 }
 
+// A week/month built from the stores' own weekly (Mon–Sun) or monthly lists rather than averaged days.
+const STORE_LIST_TEXT = { store_weekly: "주간 베스트", store_monthly: "월간 베스트" };
+function isStoreList(pObj) {
+  return Boolean(pObj && STORE_LIST_TEXT[pObj.source]);
+}
+
+// Periods whose scores average several daily snapshots (shows "N/M일" entry counts).
+function isAveragedPeriod(pObj) {
+  return state.granularity !== "daily" && !isStoreList(pObj);
+}
+
+function periodSpanText(pObj) {
+  if (!isStoreList(pObj)) return `${pObj.days_count}일 누적`;
+  return `서점 ${STORE_LIST_TEXT[pObj.source]}${pObj.provisional ? " · 잠정" : ""}`;
+}
+
 function formatPeriodOptionLabel(granularity, pObj, isLatest) {
   if (granularity === "daily") {
     return isLatest ? `${pObj.label} (최신)` : pObj.label;
   }
-  return `${pObj.label} (${pObj.days_count}일 누적)`;
+  if (!isStoreList(pObj)) return `${pObj.label} (${pObj.days_count}일 누적)`;
+  return `${pObj.label} · ${STORE_LIST_TEXT[pObj.source]}${pObj.provisional ? " (잠정)" : ""}`;
 }
 
 /* Dashboard Initialization */
@@ -392,8 +409,9 @@ function initDashboard() {
   const d = state.data;
   $("meta-date").textContent = d.date_kst || "—";
   if (d.fetched_at) {
+    // date_kst is the sales day the daily lists cover (the day before the run).
     const timePart = d.fetched_at.slice(11, 16);
-    $("meta-fetched").textContent = `${timePart} 수집`;
+    $("meta-fetched").textContent = `판매분 · ${d.fetched_at.slice(5, 10).replace("-", "/")} ${timePart} 수집`;
   }
 
   renderStoreBadges(d.status || {});
@@ -462,8 +480,8 @@ function syncPeriodControls() {
       : "1일 차 기준";
   } else {
     badge.textContent = period.has_prev
-      ? `${period.days_count}일 누적 · ${PREV_LABEL_PREFIX[state.granularity]}(${period.prev_period}) 비교`
-      : `${period.days_count}일 누적 · 첫 ${GRANULARITY_LABELS[state.granularity]} 기준`;
+      ? `${periodSpanText(period)} · ${PREV_LABEL_PREFIX[state.granularity]}(${period.prev_period}) 비교`
+      : `${periodSpanText(period)} · 첫 ${GRANULARITY_LABELS[state.granularity]} 기준`;
   }
 }
 
@@ -472,7 +490,7 @@ function refreshForActivePeriod() {
   if (!period) return;
 
   // Reset days_in_period sort if returning to daily view
-  if (state.granularity === "daily" && state.sortKey === "days_in_period") {
+  if (!isAveragedPeriod(period) && state.sortKey === "days_in_period") {
     state.sortKey = "rank";
     state.sortDir = "asc";
   }
@@ -491,7 +509,7 @@ function renderKpis(period) {
   $("kpi-total-sub").textContent =
     gran === "daily"
       ? `${period.label} · 3사 ${catText().top} 통합`
-      : `${period.label} · ${period.days_count}일 누적`;
+      : `${period.label} · ${periodSpanText(period)}`;
 
   $("kpi-overlap").textContent = `${fmtNum(kpi.three_store_overlap)}권`;
   $("kpi-overlap-sub").textContent = `2사 이상 교차 ${fmtNum(kpi.two_plus_overlap)}권`;
@@ -797,11 +815,15 @@ function renderUnifiedTab() {
 }
 
 function renderStandardRankingTable(period) {
-  const isMultiDayMode = state.granularity !== "daily";
+  const isMultiDayMode = isAveragedPeriod(period);
   $("matrix-hint-banner").hidden = true;
   $("th-period-days").hidden = !isMultiDayMode;
   $("unified-section-title").textContent = `3사 통합 ${catText().noun} 베스트셀러 랭킹 · ${period.label}`;
-  $("unified-section-desc").textContent = isMultiDayMode
+  $("unified-section-desc").textContent = period.source === "store_weekly"
+    ? `세 서점의 주간 베스트(${period.range_start}~${period.range_end}, 월~일)를 그대로 써서 일간과 같은 방식으로 통합점수를 계산합니다. 교보는 같은 기간의 주간 베스트를 뽑아 맞췄습니다. 이전 기간 순위 대조는 상단 '순위 변동표'에서 확인할 수 있습니다.`
+    : period.source === "store_monthly"
+    ? `세 서점의 월간 베스트(${period.range_start}~${period.range_end})로 일간과 같은 방식으로 통합점수를 계산합니다. YES24 월별 베스트는 당월이 계속 누적되므로 끝난 달만 쓰고, 월말 뒤 5일이 지나기 전에 받은 달은 '잠정'으로 표시한 뒤 그 뒤 확정 목록으로 다시 받습니다. 이전 기간 순위 대조는 상단 '순위 변동표'에서 확인할 수 있습니다.`
+    : isMultiDayMode
     ? `${GRANULARITY_LABELS[state.granularity]} 평균 통합점수 기준 정렬(${period.days_count}일 누적 · 미진입일은 0점으로 평균 · 동점 시 진입일수 및 최대 판매지수 우선). 이전 기간 순위 대조는 상단 '순위 변동표'에서 확인할 수 있습니다.`
     : state.category === "exam"
     ? "각 서점 컴퓨터 수험서 분야 순위 점수(1~100위, 알라딘은 판매 규모를 감안해 0.7 가중)와 다중 서점 교차 진입 가산점을 합산해 100점 만점으로 산출합니다. 행을 클릭하면 상세 추이를 볼 수 있습니다."
@@ -1064,7 +1086,7 @@ function renderMatrixRankingTable(period) {
               <span class="book-title">${escapeHtml(b.title)}</span>
               ${watchBadge}
             </div>
-            <div class="book-meta">${escapeHtml(b.publisher || "출판사 미상")}${gran !== "daily" ? ` · ${b.days_in_period}/${period.days_count}일` : ""}</div>
+            <div class="book-meta">${escapeHtml(b.publisher || "출판사 미상")}${isAveragedPeriod(period) ? ` · ${b.days_in_period}/${period.days_count}일` : ""}</div>
           </td>
           <td class="col-delta">${deltaHtml}</td>
           <td class="matrix-topic-col"><span class="mini-tag">${escapeHtml(primaryTopic)}</span></td>
@@ -1137,7 +1159,7 @@ function renderMoversTab() {
         ? "전주 비교 데이터는 2주 차 스냅샷이 누적되면 자동으로 표시됩니다."
         : "전월 비교 데이터는 다음 달 스냅샷이 누적되면 자동으로 표시됩니다.";
     banner.hidden = false;
-    banner.innerHTML = `<strong>첫 ${GRANULARITY_LABELS[gran]} 기준 기간 (${escapeHtml(period.label)} · ${period.days_count}일 누적)</strong> — ${unitHint} 현재 기간의 <strong>YES24 판매지수 상위 도서</strong>와 <strong>최근 60일 신간 베스트</strong>를 먼저 확인할 수 있습니다.`;
+    banner.innerHTML = `<strong>첫 ${GRANULARITY_LABELS[gran]} 기준 기간 (${escapeHtml(period.label)} · ${periodSpanText(period)})</strong> — ${unitHint} 현재 기간의 <strong>YES24 판매지수 상위 도서</strong>와 <strong>최근 60일 신간 베스트</strong>를 먼저 확인할 수 있습니다.`;
 
     $("movers-left-title").textContent = "YES24 판매지수 상위 TOP 30";
     $("movers-left-desc").textContent = `${period.label} 기준 시장 수요가 가장 높은 ${catText().noun}`;
@@ -1156,7 +1178,7 @@ function renderMoversTab() {
             <td class="col-rank"><strong>${i + 1}</strong></td>
             <td>
               <div class="book-title">${escapeHtml(b.title)}</div>
-              <div class="book-meta">${escapeHtml(b.publisher)} · 통합 ${getBookRank(b)}위${gran !== "daily" ? ` · ${b.days_in_period}일 진입` : ""}</div>
+              <div class="book-meta">${escapeHtml(b.publisher)} · 통합 ${getBookRank(b)}위${isAveragedPeriod(period) ? ` · ${b.days_in_period}일 진입` : ""}</div>
             </td>
             <td class="num-col strong">${fmtNum(b.yes24_sales)}</td>
             <td class="book-meta">교보 ${b.kyobo_rank ? `${b.kyobo_rank}위${kyoboAdjNote(b) ? ` (${kyoboAdjNote(b)})` : ""}` : "—"} / 알라딘 ${b.aladin_rank ? `${b.aladin_rank}위` : "—"}</td>
@@ -1189,7 +1211,7 @@ function renderMoversTab() {
   }
 
   banner.hidden = true;
-  const daysNote = (b) => (gran !== "daily" ? ` · ${b.days_in_period}/${period.days_count}일` : "");
+  const daysNote = (b) => (isAveragedPeriod(period) ? ` · ${b.days_in_period}/${period.days_count}일` : "");
   const LIMIT = 30;
 
   // 이전 아카이브처럼 rising_sales/rising_rank가 없는 기간은 rankings에서 직접 계산
@@ -1323,7 +1345,7 @@ function renderPeriodTrendChart(series, activePeriod) {
       </div>
       <div class="stats-summary-item">
         <span class="stats-summary-label">누적 ${GRANULARITY_LABELS[state.granularity]} 기간 수</span>
-        <span class="stats-summary-val">${fmtNum(series.length)}개 기간 (선택: ${activePoint.days_count}일 누적)</span>
+        <span class="stats-summary-val">${fmtNum(series.length)}개 기간 (선택: ${periodSpanText(activePoint)})</span>
       </div>
     `;
   } else {
@@ -1382,7 +1404,7 @@ function renderPeriodTrendChart(series, activePeriod) {
 
     linePts.push({ x: cx, y, val, pt });
 
-    const tooltip = `${pt.label} (${pt.days_count}일 누적) · ${meta.label}: ${fmtNum(val)}${meta.unit} · 대표주제: ${pt.top_topic || "—"}`;
+    const tooltip = `${pt.label} (${periodSpanText(pt)}) · ${meta.label}: ${fmtNum(val)}${meta.unit} · 대표주제: ${pt.top_topic || "—"}`;
     const dataAttr = isSelectable ? `data-select-period="${escapeHtml(pt.period)}" class="chart-bar-hit"` : "";
 
     barsSvg.push(`
@@ -1518,7 +1540,7 @@ function renderRawTab() {
   const isLatestDaily = state.granularity === "daily" && period && period.period === d.date_kst;
   if (!isLatestDaily) {
     noteEl.hidden = false;
-    noteEl.innerHTML = `<strong>최신 원본 기준 (${escapeHtml(d.date_kst)})</strong> — 서점별 원본 ${escapeHtml(catText().top)} 목록은 최신 수집일 기준 데이터를 표시합니다. 기간별 통합 순위와 통계는 <strong>3사 통합 랭킹</strong> 및 <strong>기간별 통계</strong> 탭에서 확인하세요.`;
+    noteEl.innerHTML = `<strong>최신 원본 기준 (${escapeHtml(d.date_kst)})</strong> — 서점별 원본 ${escapeHtml(catText().top)} 목록은 최신 판매일의 일간 베스트를 표시합니다. 기간별 통합 순위와 통계는 <strong>3사 통합 랭킹</strong> 및 <strong>기간별 통계</strong> 탭에서 확인하세요.`;
   } else {
     noteEl.hidden = true;
   }
@@ -1593,7 +1615,7 @@ function renderRawTab() {
 function renderWatchlistTab() {
   const period = getActivePeriod();
   if (!period) return;
-  const isMultiDay = state.granularity !== "daily";
+  const isMultiDay = isAveragedPeriod(period);
 
   $("watchlist-section-title").textContent = `자사·관심 도서 모니터링 · ${period.label}`;
 
@@ -1726,7 +1748,7 @@ function openBookModal(bookId) {
   const score = getBookScore(book);
   const badges = [];
   badges.push(`<span class="mini-tag is-strong">${escapeHtml(period ? period.label : "")} · 통합 ${rank}위 · ${Number(score).toFixed(1)}점</span>`);
-  if (state.granularity !== "daily" && book.days_in_period) {
+  if (isAveragedPeriod(period) && book.days_in_period) {
     badges.push(`<span class="mini-tag">진입 ${book.days_in_period}/${period?.days_count || book.days_in_period}일 · 평균 ${book.avg_rank ?? "—"} · 최고 ${book.best_rank ? `${book.best_rank}위` : "—"}</span>`);
   }
   if (book.is_watched) {
@@ -1766,7 +1788,9 @@ function openBookModal(bookId) {
     </div>
   `;
 
-  renderTrendChart(findBookTrend(book.id));
+  const trend = findBookTrend(book.id);
+  renderTrendChart(trend);
+  renderSalesTrendChart(trend);
 
   const linksObj = getBookLinks(book);
   const links = [];
@@ -1883,6 +1907,91 @@ function renderTrendChart(trend) {
       ${xLabels}
     </svg>
   `;
+}
+
+// Daily sales-index trend: YES24 판매지수 and Aladin 세일즈포인트 on their own scales
+// (the two indexes are not comparable). x is the calendar date; the line breaks on days the
+// book was not in that store's daily list.
+function renderSalesTrendChart(trend) {
+  const box = $("modal-sales-chart");
+  const panels = [
+    { key: "ys", label: "YES24 판매지수", color: COLORS.blue },
+    { key: "ap", label: "알라딘 세일즈포인트", color: COLORS.rust },
+  ];
+  const dayNum = (d) => Math.round(Date.parse(`${d}T00:00:00Z`) / 86400000);
+  const shortDate = (d) => d.slice(5).replace("-", "/");
+
+  const html = panels
+    .map((panel) => {
+      const pts = trend
+        .filter((pt) => typeof pt[panel.key] === "number")
+        .map((pt) => ({ d: pt.d, n: dayNum(pt.d), v: pt[panel.key] }));
+      if (!pts.length) {
+        return `<div class="sales-panel"><div class="sales-panel-head"><span class="legend-item"><span class="legend-dot" style="background:${panel.color}"></span>${panel.label}</span><span class="meta-label">기록 없음</span></div></div>`;
+      }
+      const first = pts[0];
+      const last = pts[pts.length - 1];
+      const change = last.v - first.v;
+      const changeTxt =
+        pts.length > 1
+          ? ` · ${shortDate(first.d)} 대비 <span class="${change >= 0 ? "is-up" : "is-down"}">${change >= 0 ? "▲" : "▼"}${fmtNum(Math.abs(change))}</span>`
+          : "";
+
+      const width = 640;
+      const height = 120;
+      const pad = { top: 12, right: 20, bottom: 22, left: 64 };
+      const innerW = width - pad.left - pad.right;
+      const innerH = height - pad.top - pad.bottom;
+      const minN = first.n;
+      const maxN = last.n;
+      let minV = Math.min(...pts.map((p) => p.v));
+      let maxV = Math.max(...pts.map((p) => p.v));
+      if (minV === maxV) {
+        minV = Math.max(0, minV - 1);
+        maxV += 1;
+      }
+      const x = (n) => (maxN === minN ? pad.left + innerW / 2 : pad.left + ((n - minN) / (maxN - minN)) * innerW);
+      const y = (v) => pad.top + (1 - (v - minV) / (maxV - minV)) * innerH;
+
+      const segments = [];
+      pts.forEach((p, i) => {
+        if (i === 0 || p.n - pts[i - 1].n > 1) segments.push([]);
+        segments[segments.length - 1].push(p);
+      });
+      const lines = segments
+        .filter((seg) => seg.length > 1)
+        .map((seg) => `<polyline fill="none" stroke="${panel.color}" stroke-width="2" points="${seg.map((p) => `${x(p.n).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ")}" />`)
+        .join("");
+      const dots = pts
+        .map((p, i) => {
+          const prev = i > 0 && p.n - pts[i - 1].n === 1 ? pts[i - 1] : null;
+          const delta = prev ? ` (전일 ${p.v - prev.v >= 0 ? "+" : ""}${fmtNum(p.v - prev.v)})` : "";
+          return `<circle cx="${x(p.n).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="3" fill="${panel.color}"><title>${p.d} ${panel.label} ${fmtNum(p.v)}${delta}</title></circle>`;
+        })
+        .join("");
+      const grid = [maxV, minV]
+        .map((v) => {
+          const yy = y(v).toFixed(1);
+          return `<line x1="${pad.left}" y1="${yy}" x2="${width - pad.right}" y2="${yy}" stroke="${COLORS.band}" stroke-dasharray="3,3" />
+            <text x="${pad.left - 8}" y="${Number(yy) + 4}" text-anchor="end" font-size="11" fill="${COLORS.muted}">${fmtNum(v)}</text>`;
+        })
+        .join("");
+      const xLabels =
+        maxN === minN
+          ? `<text x="${x(minN)}" y="${height - 6}" text-anchor="middle" font-size="11" fill="${COLORS.muted}">${escapeHtml(first.d)}</text>`
+          : `<text x="${pad.left}" y="${height - 6}" text-anchor="start" font-size="11" fill="${COLORS.muted}">${escapeHtml(first.d)}</text>
+             <text x="${width - pad.right}" y="${height - 6}" text-anchor="end" font-size="11" fill="${COLORS.muted}">${escapeHtml(last.d)}</text>`;
+      return `
+        <div class="sales-panel">
+          <div class="sales-panel-head">
+            <span class="legend-item"><span class="legend-dot" style="background:${panel.color}"></span>${panel.label}</span>
+            <span class="sales-panel-val">${fmtNum(last.v)} <span class="meta-label">(${shortDate(last.d)})</span>${changeTxt}</span>
+          </div>
+          <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="${panel.label} 일자별 추이">${grid}${lines}${dots}${xLabels}</svg>
+        </div>`;
+    })
+    .join("");
+  box.innerHTML = html;
 }
 
 /* Event Wiring */

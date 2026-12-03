@@ -16,6 +16,13 @@ MAX_HISTORY_DAYS = 365
 MAX_DAILY_PERIODS_IN_LATEST = 60
 MAX_WEEKLY_PERIODS_IN_LATEST = 52
 MAX_MONTHLY_PERIODS_IN_LATEST = 24
+MAX_HISTORY_WEEKS = 104  # weekly-list snapshots kept in history
+# History written before the switch to the stores' daily lists stored weekly/rolling lists
+# as if they were days; such history is dropped once (see drop_pre_daily_list_history).
+HISTORY_SOURCES = "daily-lists-v1"
+WEEKLY_SOURCE = "store_weekly"  # period/series "source" for weeks built from weekly lists
+MAX_HISTORY_MONTHS = 36  # monthly-list snapshots kept in history
+MONTHLY_SOURCE = "store_monthly"  # period/series "source" for months built from monthly lists
 HISTORICAL_PERIOD_RANKING_LIMIT = 200
 ARCHIVED_ROLLUP_RANKING_LIMIT = 50
 TOP_LIMIT = 300
@@ -947,10 +954,19 @@ def _build_all_periods(
     watchlist: dict[str, Any],
     archived_rollups: dict[str, dict[str, Any]],
     max_history_days: int = MAX_HISTORY_DAYS,
+    week_snapshots: list[dict[str, Any]] | None = None,
+    month_snapshots: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    """Build daily/weekly/monthly period payloads, series, updated archived_rollups, and retained days."""
+    """Build daily/weekly/monthly period payloads, series, updated archived_rollups, and retained days.
+
+    With ``week_snapshots`` (the stores' weekly lists, one snapshot per Monday–Sunday week),
+    each week is that snapshot; otherwise a week averages its daily snapshots. Months work the
+    same way with ``month_snapshots`` (the stores' monthly lists of finished months).
+    """
     sorted_days = sorted(all_days, key=lambda d: d["date"])
-    tk_to_id = _build_canonical_tk_map(sorted_days, book_meta)
+    tk_to_id = _build_canonical_tk_map(
+        sorted_days + list(week_snapshots or []) + list(month_snapshots or []), book_meta
+    )
     meta_by_tk = {m["tk"]: m for m in book_meta.values() if m.get("tk")}
 
     # --- 1. DAILY ---
@@ -991,10 +1007,14 @@ def _build_all_periods(
 
     # --- 2. WEEKLY ---
     weekly_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for day in sorted_days:
-        weekly_groups[get_iso_week_key(day["date"])].append(day)
-
-    archived_weekly = dict((archived_rollups or {}).get("weekly") or {})
+    if week_snapshots is not None:
+        for snap in week_snapshots:
+            weekly_groups[snap["week"]] = [snap]
+        archived_weekly: dict[str, Any] = {}  # each week is kept as its own snapshot
+    else:
+        for day in sorted_days:
+            weekly_groups[get_iso_week_key(day["date"])].append(day)
+        archived_weekly = dict((archived_rollups or {}).get("weekly") or {})
     all_week_keys = sorted(set(weekly_groups.keys()) | set(archived_weekly.keys()))
 
     weekly_computed: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
@@ -1036,6 +1056,9 @@ def _build_all_periods(
                 range_start=r_start,
                 range_end=r_end,
             )
+            if week_snapshots is not None:
+                p_obj["source"] = WEEKLY_SOURCE
+                s_pt["source"] = WEEKLY_SOURCE
             weekly_computed[w_key] = (p_obj, s_pt)
             prev_week_rankings = full_ranks
             prev_week_key = w_key
@@ -1047,10 +1070,14 @@ def _build_all_periods(
 
     # --- 3. MONTHLY ---
     monthly_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for day in sorted_days:
-        monthly_groups[get_month_key(day["date"])].append(day)
-
-    archived_monthly = dict((archived_rollups or {}).get("monthly") or {})
+    if month_snapshots is not None:
+        for snap in month_snapshots:
+            monthly_groups[snap["month"]] = [snap]
+        archived_monthly: dict[str, Any] = {}
+    else:
+        for day in sorted_days:
+            monthly_groups[get_month_key(day["date"])].append(day)
+        archived_monthly = dict((archived_rollups or {}).get("monthly") or {})
     all_month_keys = sorted(set(monthly_groups.keys()) | set(archived_monthly.keys()))
 
     monthly_computed: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
@@ -1085,7 +1112,14 @@ def _build_all_periods(
                 prev_period_key=prev_month_key,
                 prev_period_label=prev_month_key,
                 ranking_limit=r_limit,
+                range_start=m_days[0].get("start") if month_snapshots is not None else None,
             )
+            if month_snapshots is not None:
+                p_obj["source"] = MONTHLY_SOURCE
+                s_pt["source"] = MONTHLY_SOURCE
+                if m_days[0].get("final") is False:
+                    p_obj["provisional"] = True
+                    s_pt["provisional"] = True
             monthly_computed[m_key] = (p_obj, s_pt)
             prev_month_rankings = full_ranks
             prev_month_key = m_key
@@ -1102,13 +1136,13 @@ def _build_all_periods(
         retained_days = sorted_days[-max_history_days:]
         dropped_weeks = {get_iso_week_key(d["date"]) for d in dropped_days}
         dropped_months = {get_month_key(d["date"]) for d in dropped_days}
-        for wk in dropped_weeks:
+        for wk in dropped_weeks if week_snapshots is None else ():
             if wk in weekly_computed:
                 p_obj, s_pt = weekly_computed[wk]
                 existing_arch = updated_archived_weekly.get(wk)
                 if not existing_arch or s_pt["days_count"] >= existing_arch["series_point"].get("days_count", 0):
                     updated_archived_weekly[wk] = _compact_for_archive(p_obj, s_pt)
-        for mk in dropped_months:
+        for mk in dropped_months if month_snapshots is None else ():
             if mk in monthly_computed:
                 p_obj, s_pt = monthly_computed[mk]
                 existing_arch = updated_archived_monthly.get(mk)
@@ -1149,54 +1183,13 @@ def _build_all_periods(
     return periods_payload, series_payload, updated_archived_rollups, retained_days
 
 
-def build_datasets(
-    crawl_result: dict[str, Any],
-    *,
-    history: dict[str, Any] | None = None,
-    watchlist: dict[str, Any] | None = None,
-    max_history_days: int = MAX_HISTORY_DAYS,
-    category: str = "it",
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Build (latest_dashboard_payload, updated_history_payload) from crawl output.
-
-    ``category`` is "it" (general IT books; exam books removed) or "exam" (computer exam books).
-    """
-    if category not in CATEGORIES:
-        raise ValueError(f"Unknown category: {category}")
-    today = crawl_result["date_kst"]
-    fetched_at = crawl_result["fetched_at"]
-    store_status = crawl_result["status"]
-    stores_raw = crawl_result["stores"]
-    watchlist = watchlist or {"publishers": [], "titles": [], "isbns": []}
-
-    history = history or {}
-    hist_days: list[dict[str, Any]] = list(history.get("days") or [])
-    book_meta: dict[str, dict[str, Any]] = {
-        k: dict(v) for k, v in (history.get("book_meta") or {}).items()
-    }
-    hist_days = [_rescore_history_day(d, book_meta, category) for d in hist_days]
-    archived_rollups: dict[str, dict[str, Any]] = {
-        "weekly": dict((history.get("archived_rollups") or {}).get("weekly") or {}),
-        "monthly": dict((history.get("archived_rollups") or {}).get("monthly") or {}),
-    }
-
-    # Previous snapshot strictly before today
-    prev_days = [d for d in hist_days if d.get("date", "") < today]
-    prev_days.sort(key=lambda d: d["date"])
-    prev_snapshot = prev_days[-1] if prev_days else None
-    has_prev_day = prev_snapshot is not None
-    prev_date = prev_snapshot["date"] if prev_snapshot else None
-
-    # Build lookup index for previous day (by id and by title_key)
-    prev_by_id: dict[str, dict[str, Any]] = {}
-    prev_by_tk: dict[str, dict[str, Any]] = {}
-    if prev_snapshot:
-        for bid, rec in (prev_snapshot.get("books") or {}).items():
-            prev_by_id[bid] = rec
-            tk = rec.get("tk")
-            if tk:
-                prev_by_tk[tk] = rec
-
+def _score_store_lists(
+    stores_raw: dict[str, list[dict[str, Any]]],
+    category: str,
+    today: str,
+    watchlist: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Merge one period's store lists and return rows sorted by composite score with unified_rank."""
     merged = merge_books(prepare_category_stores(stores_raw, category))
 
     # First pass: compute composite score & rank
@@ -1263,13 +1256,210 @@ def build_datasets(
             r["title"],
         )
     )
-
-    # Assign unified ranks & compute deltas vs previous day
-    today_hist_books: dict[str, dict[str, Any]] = {}
     for idx, row in enumerate(rows, start=1):
         row["unified_rank"] = idx
         row.pop("_min_rank", None)
+    return rows
 
+
+def _history_record(row: dict[str, Any]) -> dict[str, Any]:
+    """Compact per-book record stored in a history day/week snapshot."""
+    return {
+        "tk": row["tk"],
+        "ur": row["unified_rank"],
+        "sc": row["composite_score"],
+        "yr": row["yes24_rank"],
+        "ys": row["yes24_sales"],
+        "kr": row["kyobo_rank"],
+        "ka": row["kyobo_rank_adj"],
+        "ar": row["aladin_rank"],
+        "ap": row["aladin_sales_point"],
+    }
+
+
+def _meta_from_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "tk": row["tk"],
+        "isbn": row["isbn"],
+        "title": row["title"],
+        "subtitle": row["subtitle"],
+        "author": row["author"],
+        "publisher": row["publisher"],
+        "pub_date": row["pub_date"],
+        "tags": row["tags"],
+        "yes24_url": row["yes24_url"],
+        "kyobo_url": row["kyobo_url"],
+        "aladin_url": row["aladin_url"],
+        "kyobo_rating": row["kyobo_rating"],
+        "kyobo_reviews": row["kyobo_reviews"],
+    }
+
+
+def _build_list_snapshot(
+    crawl: dict[str, Any],
+    *,
+    key_field: str,
+    key: str,
+    start: str,
+    end: str,
+    book_meta: dict[str, dict[str, Any]],
+    watchlist: dict[str, Any],
+    category: str,
+) -> dict[str, Any]:
+    rows = _score_store_lists(crawl["stores"], category, end, watchlist)
+    books: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        books[row["id"]] = _history_record(row)
+        book_meta[row["id"]] = _merge_book_meta(book_meta.get(row["id"]), _meta_from_row(row))
+    return {
+        "date": end,
+        key_field: key,
+        "start": start,
+        "fetched_at": crawl["fetched_at"],
+        "status": crawl["status"],
+        "books": books,
+        "sv": SCORE_VERSION,
+    }
+
+
+def build_week_snapshot(
+    week_crawl: dict[str, Any],
+    *,
+    book_meta: dict[str, dict[str, Any]],
+    watchlist: dict[str, Any],
+    category: str = "it",
+) -> dict[str, Any]:
+    """Score one week of the stores' weekly lists into a history week snapshot (updates book_meta)."""
+    return _build_list_snapshot(
+        week_crawl,
+        key_field="week",
+        key=get_iso_week_key(week_crawl["week_start"]),
+        start=week_crawl["week_start"],
+        end=week_crawl["week_end"],
+        book_meta=book_meta,
+        watchlist=watchlist,
+        category=category,
+    )
+
+
+def build_month_snapshot(
+    month_crawl: dict[str, Any],
+    *,
+    book_meta: dict[str, dict[str, Any]],
+    watchlist: dict[str, Any],
+    category: str = "it",
+) -> dict[str, Any]:
+    """Score one month of the stores' monthly lists into a history month snapshot (updates book_meta)."""
+    snap = _build_list_snapshot(
+        month_crawl,
+        key_field="month",
+        key=get_month_key(month_crawl["month_start"]),
+        start=month_crawl["month_start"],
+        end=month_crawl["month_end"],
+        book_meta=book_meta,
+        watchlist=watchlist,
+        category=category,
+    )
+    snap["final"] = bool(month_crawl.get("final", True))  # False: fetched before the month settled
+    return snap
+
+
+def _merge_list_snapshots(
+    stored: list[dict[str, Any]],
+    crawls: list[dict[str, Any]],
+    *,
+    key_field: str,
+    build: Any,
+    keep: int,
+    book_meta: dict[str, dict[str, Any]],
+    watchlist: dict[str, Any],
+    category: str,
+) -> list[dict[str, Any]]:
+    """Rescore stored list snapshots, add/replace freshly crawled ones (skipping all-failed crawls)."""
+    snaps = [_rescore_history_day(x, book_meta, category) for x in stored]
+    for crawl in crawls:
+        if not any(st.get("ok") for st in crawl["status"].values()):
+            continue
+        snap = build(crawl, book_meta=book_meta, watchlist=watchlist, category=category)
+        snaps = [x for x in snaps if x.get(key_field) != snap[key_field]] + [snap]
+    return sorted(snaps, key=lambda x: x["date"])[-keep:]
+
+
+
+def build_datasets(
+    crawl_result: dict[str, Any],
+    *,
+    history: dict[str, Any] | None = None,
+    watchlist: dict[str, Any] | None = None,
+    max_history_days: int = MAX_HISTORY_DAYS,
+    category: str = "it",
+    weekly_crawls: list[dict[str, Any]] | None = None,
+    monthly_crawls: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build (latest_dashboard_payload, updated_history_payload) from crawl output.
+
+    ``crawl_result`` holds one sales day's daily lists (``date_kst`` = that day).
+    ``category`` is "it" (general IT books; exam books removed) or "exam" (computer exam books).
+    ``weekly_crawls``: the stores' weekly lists for Monday–Sunday weeks (``crawl_week``
+    output, may be empty). When given, or when the history already has ``weeks``, they are
+    kept in ``history["weeks"]`` and the weekly view is built from them. Without them (the
+    exam category, which has no weekly lists) a week averages its daily snapshots.
+    ``monthly_crawls`` (``crawl_month`` output) does the same for months in ``history["months"]``.
+    """
+    if category not in CATEGORIES:
+        raise ValueError(f"Unknown category: {category}")
+    today = crawl_result["date_kst"]
+    fetched_at = crawl_result["fetched_at"]
+    store_status = crawl_result["status"]
+    stores_raw = crawl_result["stores"]
+    watchlist = watchlist or {"publishers": [], "titles": [], "isbns": []}
+
+    history = history or {}
+    hist_days: list[dict[str, Any]] = list(history.get("days") or [])
+    book_meta: dict[str, dict[str, Any]] = {
+        k: dict(v) for k, v in (history.get("book_meta") or {}).items()
+    }
+    hist_days = [_rescore_history_day(d, book_meta, category) for d in hist_days]
+    # Weekly view from the stores' weekly lists when the caller collects them (the IT run);
+    # otherwise (the exam category) a week averages its days.
+    use_week_lists = weekly_crawls is not None or "weeks" in history
+    use_month_lists = monthly_crawls is not None or "months" in history
+    hist_weeks = _merge_list_snapshots(
+        history.get("weeks") or [], weekly_crawls or [], key_field="week", build=build_week_snapshot,
+        keep=MAX_HISTORY_WEEKS, book_meta=book_meta, watchlist=watchlist, category=category,
+    ) if use_week_lists else []
+    hist_months = _merge_list_snapshots(
+        history.get("months") or [], monthly_crawls or [], key_field="month", build=build_month_snapshot,
+        keep=MAX_HISTORY_MONTHS, book_meta=book_meta, watchlist=watchlist, category=category,
+    ) if use_month_lists else []
+    archived_rollups: dict[str, dict[str, Any]] = {
+        "weekly": dict((history.get("archived_rollups") or {}).get("weekly") or {}),
+        "monthly": dict((history.get("archived_rollups") or {}).get("monthly") or {}),
+    }
+
+    # Previous snapshot strictly before today
+    prev_days = [d for d in hist_days if d.get("date", "") < today]
+    prev_days.sort(key=lambda d: d["date"])
+    prev_snapshot = prev_days[-1] if prev_days else None
+    has_prev_day = prev_snapshot is not None
+    prev_date = prev_snapshot["date"] if prev_snapshot else None
+
+    # Build lookup index for previous day (by id and by title_key)
+    prev_by_id: dict[str, dict[str, Any]] = {}
+    prev_by_tk: dict[str, dict[str, Any]] = {}
+    if prev_snapshot:
+        for bid, rec in (prev_snapshot.get("books") or {}).items():
+            prev_by_id[bid] = rec
+            tk = rec.get("tk")
+            if tk:
+                prev_by_tk[tk] = rec
+
+    rows = _score_store_lists(stores_raw, category, today, watchlist)
+
+    # Assign unified ranks & compute deltas vs previous day
+    today_hist_books: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        idx = row["unified_rank"]
         prev = prev_by_id.get(row["id"]) or (prev_by_tk.get(row["tk"]) if row["tk"] else None)
         if has_prev_day:
             if prev is None:
@@ -1319,36 +1509,8 @@ def build_datasets(
             row["aladin_delta"] = None
             row["aladin_sales_delta"] = None
 
-        today_hist_books[row["id"]] = {
-            "tk": row["tk"],
-            "ur": idx,
-            "sc": row["composite_score"],
-            "yr": row["yes24_rank"],
-            "ys": row["yes24_sales"],
-            "kr": row["kyobo_rank"],
-            "ka": row["kyobo_rank_adj"],
-            "ar": row["aladin_rank"],
-            "ap": row["aladin_sales_point"],
-        }
-
-        book_meta[row["id"]] = _merge_book_meta(
-            book_meta.get(row["id"]),
-            {
-                "tk": row["tk"],
-                "isbn": row["isbn"],
-                "title": row["title"],
-                "subtitle": row["subtitle"],
-                "author": row["author"],
-                "publisher": row["publisher"],
-                "pub_date": row["pub_date"],
-                "tags": row["tags"],
-                "yes24_url": row["yes24_url"],
-                "kyobo_url": row["kyobo_url"],
-                "aladin_url": row["aladin_url"],
-                "kyobo_rating": row["kyobo_rating"],
-                "kyobo_reviews": row["kyobo_reviews"],
-            },
-        )
+        today_hist_books[row["id"]] = _history_record(row)
+        book_meta[row["id"]] = _merge_book_meta(book_meta.get(row["id"]), _meta_from_row(row))
 
     # Combine all daily snapshots (replace same-day entry if re-run)
     all_days = [d for d in hist_days if d.get("date") != today]
@@ -1370,12 +1532,14 @@ def build_datasets(
         watchlist=watchlist,
         archived_rollups=archived_rollups,
         max_history_days=max_history_days,
+        week_snapshots=hist_weeks if use_week_lists else None,
+        month_snapshots=hist_months if use_month_lists else None,
     )
 
     # Prune book_meta to IDs still referenced in retained_days so history stays lean
     active_ids: set[str] = set()
     active_tks: set[str] = set()
-    for d in retained_days:
+    for d in [*retained_days, *hist_weeks, *hist_months]:
         for bid, rec in (d.get("books") or {}).items():
             active_ids.add(bid)
             if rec.get("tk"):
@@ -1390,7 +1554,10 @@ def build_datasets(
         "version": 2,
         "updated_at": fetched_at,
         "max_history_days": max_history_days,
+        "sources": HISTORY_SOURCES,
         "days": retained_days,
+        **({"weeks": hist_weeks} if use_week_lists else {}),
+        **({"months": hist_months} if use_month_lists else {}),
         "book_meta": pruned_book_meta,
         "archived_rollups": updated_archived_rollups,
     }
@@ -1630,6 +1797,21 @@ def save_encrypted_outputs(
     write_encrypted_json(latest_path, compact, password)
     write_encrypted_json(history_path, history_payload, password)
     return latest_path, history_path
+
+
+def drop_pre_daily_list_history(history: dict[str, Any]) -> dict[str, Any]:
+    """Drop snapshots written before the stores' daily lists were used.
+
+    Those "days" were weekly or rolling-7-day lists collected every day, so they cannot be
+    mixed with daily-list days. Book metadata is kept; day/week snapshots and rollups go.
+    """
+    if not history or history.get("sources") == HISTORY_SOURCES:
+        return history
+    empty_rollups = {"weekly": {}, "monthly": {}}
+    out = {**history, "days": [], "weeks": [], "months": [], "archived_rollups": empty_rollups, "sources": HISTORY_SOURCES}
+    if isinstance(history.get("exam"), dict):
+        out["exam"] = {**history["exam"], "days": [], "archived_rollups": empty_rollups, "sources": HISTORY_SOURCES}
+    return out
 
 
 def load_existing_history(history_path: Path | str, password: str) -> dict[str, Any]:

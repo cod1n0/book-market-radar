@@ -17,6 +17,7 @@ from build_dataset import (  # noqa: E402
     adjust_kyobo_ranks,
     build_datasets,
     classify_topics,
+    drop_pre_daily_list_history,
     compute_composite_score,
     is_exam_book,
     get_iso_week_key,
@@ -90,6 +91,12 @@ def _book_entry(
         row["sales_point"] = sales_point
         row["rating"] = rating
     return row
+
+
+def _make_week_crawl(week_start: str, week_end: str, **stores: list[dict[str, Any]]) -> dict[str, Any]:
+    crawl = _make_crawl(week_end, yes24=stores.get("yes24", []), kyobo=stores.get("kyobo", []), aladin=stores.get("aladin", []))
+    del crawl["date_kst"]
+    return {**crawl, "week_start": week_start, "week_end": week_end}
 
 
 class TestAggregation(unittest.TestCase):
@@ -626,6 +633,84 @@ class TestAggregation(unittest.TestCase):
         day = latest["periods"]["daily"]["items"]["2026-12-08"]
         self.assertEqual(day["rankings"][0]["title"], "하루 반짝 책")
         self.assertAlmostEqual(day["rankings"][0]["score"], flash_daily, delta=0.1)
+
+    def test_weekly_view_comes_from_store_weekly_lists(self) -> None:
+        """With weekly lists, a week is the stores' weekly ranking, not an average of days."""
+        week = _make_week_crawl(
+            "2026-11-23",
+            "2026-11-29",
+            yes24=[_book_entry("yes24", 1, "주간 1위 책", product_id="W1"), _book_entry("yes24", 2, "일간 1위 책", product_id="D1")],
+            aladin=[_book_entry("aladin", 1, "주간 1위 책", product_id="W1")],
+        )
+        day = _make_crawl(
+            "2026-12-02",
+            yes24=[_book_entry("yes24", 1, "일간 1위 책", product_id="D1")],
+            kyobo=[],
+            aladin=[],
+        )
+        latest, hist = build_datasets(day, weekly_crawls=[week])
+
+        weekly = latest["periods"]["weekly"]
+        self.assertEqual(weekly["order"], ["2026-W48"])
+        w48 = weekly["items"]["2026-W48"]
+        self.assertEqual(w48["source"], "store_weekly")
+        self.assertEqual((w48["range_start"], w48["range_end"]), ("2026-11-23", "2026-11-29"))
+        self.assertEqual([b["title"] for b in w48["rankings"]], ["주간 1위 책", "일간 1위 책"])
+        self.assertAlmostEqual(w48["rankings"][0]["score"], compute_composite_score(1, None, 1), delta=0.1)
+        # The day of 12-02 (ISO W49) does not create a weekly period of its own.
+        self.assertNotIn("2026-W49", weekly["items"])
+        self.assertEqual(latest["periods"]["daily"]["order"], ["2026-12-02"])
+        self.assertEqual([w["week"] for w in hist["weeks"]], ["2026-W48"])
+
+        # Next day: no new weekly crawl; the stored week is kept and rebuilt from history.
+        day2 = _make_crawl("2026-12-03", yes24=[_book_entry("yes24", 1, "일간 1위 책", product_id="D1")], kyobo=[], aladin=[])
+        latest2, hist2 = build_datasets(day2, history=hist, weekly_crawls=[])
+        self.assertEqual(latest2["periods"]["weekly"]["order"], ["2026-W48"])
+        self.assertEqual(len(hist2["weeks"]), 1)
+
+        # A re-crawl of the same week replaces it; a week where every store failed is ignored.
+        week_again = _make_week_crawl("2026-11-23", "2026-11-29", yes24=[_book_entry("yes24", 1, "일간 1위 책", product_id="D1")])
+        failed = _make_week_crawl("2026-11-30", "2026-12-06")
+        for st in failed["status"].values():
+            st["ok"] = False
+        latest3, hist3 = build_datasets(day2, history=hist2, weekly_crawls=[week_again, failed])
+        self.assertEqual([w["week"] for w in hist3["weeks"]], ["2026-W48"])
+        self.assertEqual(latest3["periods"]["weekly"]["items"]["2026-W48"]["rankings"][0]["title"], "일간 1위 책")
+
+    def test_monthly_view_comes_from_store_monthly_lists(self) -> None:
+        month = _make_week_crawl("x", "2026-11-30", yes24=[_book_entry("yes24", 1, "월간 1위 책", product_id="M1")])
+        del month["week_start"], month["week_end"]
+        month.update(month_start="2026-11-01", month_end="2026-11-30")
+        day = _make_crawl("2026-12-06", yes24=[_book_entry("yes24", 1, "일간 1위 책", product_id="D1")], kyobo=[], aladin=[])
+        latest, hist = build_datasets(day, monthly_crawls=[month])
+        monthly = latest["periods"]["monthly"]
+        self.assertEqual(monthly["order"], ["2026-11"])  # the running month (12) is not shown
+        m11 = monthly["items"]["2026-11"]
+        self.assertEqual(m11["source"], "store_monthly")
+        self.assertEqual((m11["range_start"], m11["range_end"]), ("2026-11-01", "2026-11-30"))
+        self.assertEqual(m11["rankings"][0]["title"], "월간 1위 책")
+        self.assertEqual([m["month"] for m in hist["months"]], ["2026-11"])
+        latest2, _ = build_datasets(day, history=hist, monthly_crawls=[])
+        self.assertEqual(latest2["periods"]["monthly"]["order"], ["2026-11"])
+
+    def test_history_from_weekly_lists_is_dropped_once(self) -> None:
+        old = {
+            "version": 2,
+            "days": [{"date": "2026-12-02", "books": {}}],
+            "book_meta": {"isbn:1": {"title": "책"}},
+            "archived_rollups": {"weekly": {"2026-W48": {}}, "monthly": {}},
+            "exam": {"days": [{"date": "2026-12-02", "books": {}}], "book_meta": {}},
+        }
+        reset = drop_pre_daily_list_history(old)
+        self.assertEqual(reset["days"], [])
+        self.assertEqual(reset["exam"]["days"], [])
+        self.assertEqual(reset["archived_rollups"], {"weekly": {}, "monthly": {}})
+        self.assertEqual(reset["book_meta"], old["book_meta"])
+
+        _, hist = build_datasets(_make_crawl("2026-12-02", yes24=[_book_entry("yes24", 1, "책")], kyobo=[], aladin=[]), history=reset)
+        self.assertEqual(len(hist["days"]), 1)
+        self.assertIs(drop_pre_daily_list_history(hist), hist)  # new history is kept as is
+        self.assertEqual(drop_pre_daily_list_history({}), {})
 
     def test_adjust_kyobo_ranks_skips_exam_books(self) -> None:
         adj = adjust_kyobo_ranks([("g1", 1, False), ("e1", 2, True), ("e2", 3, True), ("g2", 4, False), ("g3", 6, False)])

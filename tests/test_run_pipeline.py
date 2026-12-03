@@ -57,6 +57,29 @@ def _fake_crawl(limit: int = 300, exam_limit: int = 100, *, date_kst: str = "202
     return result
 
 
+def _fake_week(week_start, limit: int = 300) -> dict:
+    snap = _snapshot(week_start.isoformat(), "주간 도서", "9788900000001")
+    del snap["date_kst"]
+    end = week_start.toordinal() + 6
+    from datetime import date
+
+    return {**snap, "week_start": week_start.isoformat(), "week_end": date.fromordinal(end).isoformat()}
+
+
+def _fake_month(month, limit: int = 300, final: bool = True) -> dict:
+    from datetime import date, timedelta
+
+    snap = _snapshot(month.isoformat(), "월간 도서", "9788900000002")
+    del snap["date_kst"]
+    next_month = (month + timedelta(days=32)).replace(day=1)
+    return {
+        **snap,
+        "month_start": month.isoformat(),
+        "month_end": (next_month - timedelta(days=1)).isoformat(),
+        "final": final,
+    }
+
+
 class TestRunPipelineHistorySafety(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -72,6 +95,8 @@ class TestRunPipelineHistorySafety(unittest.TestCase):
             mock.patch.object(sys, "argv", argv),
             mock.patch.dict(os.environ, {"DASHBOARD_PASSWORD": password}),
             mock.patch.object(run_pipeline, "crawl_all", side_effect=fake) as crawl,
+            mock.patch.object(run_pipeline, "crawl_week", side_effect=_fake_week),
+            mock.patch.object(run_pipeline, "crawl_month", side_effect=_fake_month),
         ):
             return run_pipeline.main(), crawl
 
@@ -86,8 +111,32 @@ class TestRunPipelineHistorySafety(unittest.TestCase):
 
     def test_missing_history_starts_fresh_then_accumulates(self) -> None:
         self.assertEqual(self._run("RightPass123")[0], 0)
-        self.assertEqual(len(read_encrypted_json(self.history, "RightPass123")["days"]), 1)
+        history = read_encrypted_json(self.history, "RightPass123")
+        self.assertEqual(len(history["days"]), 1)
+        # Latest finished week + 8 backfilled weeks of weekly lists.
+        self.assertEqual(len(history["weeks"]), 9)
+        self.assertEqual(history["weeks"][-1]["start"], "2026-11-23")
+        # Data day 12-03: November has ended but is not final yet (provisional), plus 6 earlier.
+        self.assertEqual([m["month"] for m in history["months"]][-1], "2026-11")
+        self.assertEqual(len(history["months"]), 7)
+        self.assertEqual([m["final"] for m in history["months"]], [True] * 6 + [False])
+        latest = read_encrypted_json(self.latest, "RightPass123")
+        self.assertEqual(latest["periods"]["weekly"]["latest"], "2026-W48")
+        self.assertEqual(latest["periods"]["monthly"]["latest"], "2026-11")
+        self.assertEqual(latest["periods"]["monthly"]["items"]["2026-11"]["source"], "store_monthly")
+        self.assertTrue(latest["periods"]["monthly"]["items"]["2026-11"]["provisional"])
         self.assertEqual(self._run("RightPass123")[0], 0)
+        self.assertEqual(len(read_encrypted_json(self.history, "RightPass123")["weeks"]), 9)
+
+    def test_history_from_weekly_lists_is_reset(self) -> None:
+        from crypto_utils import write_encrypted_json
+
+        old = {"version": 2, "days": [{"date": "2026-12-01", "books": {}, "status": {}}], "book_meta": {}}
+        write_encrypted_json(self.history, old, "RightPass123")
+        self.assertEqual(self._run("RightPass123")[0], 0)
+        history = read_encrypted_json(self.history, "RightPass123")
+        self.assertEqual([d["date"] for d in history["days"]], ["2026-12-03"])
+        self.assertEqual(history["sources"], "daily-lists-v1")
 
     def test_exam_category_has_its_own_history(self) -> None:
         pw = "RightPass123"
