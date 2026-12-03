@@ -1815,9 +1815,7 @@ function openBookModal(bookId) {
     </div>
   `;
 
-  const trend = findBookTrend(book.id);
-  renderTrendChart(trend);
-  renderSalesTrendChart(trend);
+  renderBookTrends(book.id);
 
   const linksObj = getBookLinks(book);
   const links = [];
@@ -1843,21 +1841,47 @@ function closeBookModal() {
   }
 }
 
-// Snapshot days from the book's first record to the latest collected day, so days the book
-// was out of a store's list can be drawn (the trend itself only holds days it was listed).
-function trendDates(trend) {
-  if (!trend.length) return [];
-  const first = trend[0].d;
-  const days = new Set(trend.map((pt) => pt.d));
-  ((state.data.series && state.data.series.daily) || []).forEach((pt) => {
-    if (pt.period && pt.period >= first) days.add(pt.period);
-  });
-  return [...days].sort();
+// Book detail trend in the unit being viewed: days (daily snapshots), or the stores' weekly /
+// monthly lists. Returns the book's points, the period axis from its first record to the latest
+// period (so out-of-list periods can be drawn), and how to label a period.
+const TREND_UNIT = {
+  daily: { title: "일자별", prev: "전일" },
+  weekly: { title: "주별", prev: "전주" },
+  monthly: { title: "월별", prev: "전월" },
+};
+
+function getBookTrendView(bookId, gran = state.granularity) {
+  if (gran === "daily") {
+    const points = findBookTrend(bookId);
+    const axis = [];
+    if (points.length) {
+      const first = points[0].d;
+      const days = new Set(points.map((pt) => pt.d));
+      ((state.data.series && state.data.series.daily) || []).forEach((pt) => {
+        if (pt.period && pt.period >= first) days.add(pt.period);
+      });
+      axis.push(...[...days].sort());
+    }
+    return { points, axis, label: (k) => k, short: (k) => k.slice(5).replace("-", "/") };
+  }
+  const src = (state.data.period_trends || {})[gran];
+  const rows = (src && src.books && src.books[bookId]) || [];
+  const keys = (src && src.keys) || [];
+  const points = rows.map((r) => ({ d: keys[r[0]], ur: r[1], yr: r[2], kr: r[3], ka: r[4], ar: r[5], ys: r[6], ap: r[7] }));
+  const axis = rows.length ? keys.slice(rows[0][0]) : [];
+  const items = getPeriodBucket(gran).items || {};
+  return {
+    points,
+    axis,
+    label: (k) => (items[k] && items[k].label) || k,
+    short: (k) => (gran === "weekly" ? k.replace(/^\d{4}-/, "") : k),
+  };
 }
 
-function renderTrendChart(trend) {
+function renderTrendChart(view) {
   const legend = $("chart-legend");
   const box = $("modal-chart");
+  const { points: trend, axis: dates, label } = view;
 
   const series = [
     { key: "ur", label: "통합순위", color: COLORS.ink },
@@ -1878,7 +1902,6 @@ function renderTrendChart(trend) {
     return;
   }
 
-  const dates = trendDates(trend);
   const byDate = new Map(trend.map((pt) => [pt.d, pt]));
   const width = 640;
   const height = 196;
@@ -1914,7 +1937,7 @@ function renderTrendChart(trend) {
     `<line x1="${pad.left}" y1="${yOut}" x2="${width - pad.right}" y2="${yOut}" stroke="${COLORS.faint}" />
      <text x="${pad.left - 8}" y="${yOut + 4}" text-anchor="end" font-size="11" fill="${COLORS.muted}">순위 밖</text>`;
 
-  // A store's line runs over every day: ranked days at their rank, other days on the floor.
+  // A store's line runs over every period: ranked ones at their rank, the others on the floor.
   const pathsSvg = series
     .map((s) => {
       if (!trend.some((pt) => typeof pt[s.key] === "number")) return "";
@@ -1930,24 +1953,24 @@ function renderTrendChart(trend) {
       const dots = pts
         .map((p) =>
           p.r !== null
-            ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="${s.color}"><title>${s.label} ${p.d}: ${p.r}위</title></circle>`
-            : `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.5" fill="${COLORS.paper}" stroke="${s.color}"><title>${s.label} ${p.d}: 순위 밖</title></circle>`
+            ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="${s.color}"><title>${s.label} ${escapeHtml(label(p.d))}: ${p.r}위</title></circle>`
+            : `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.5" fill="${COLORS.paper}" stroke="${s.color}"><title>${s.label} ${escapeHtml(label(p.d))}: 순위 밖</title></circle>`
         )
         .join("");
       return line + dots;
     })
     .join("");
 
-  const firstDate = dates[0];
-  const lastDate = dates[dates.length - 1];
+  const firstDate = label(dates[0]);
+  const lastDate = label(dates[dates.length - 1]);
   const xLabels =
     dates.length === 1
-      ? `<text x="${xPos(0)}" y="${height - 6}" text-anchor="middle" font-size="11" fill="${COLORS.muted}">${escapeHtml(firstDate)} (1일 차 기준)</text>`
+      ? `<text x="${xPos(0)}" y="${height - 6}" text-anchor="middle" font-size="11" fill="${COLORS.muted}">${escapeHtml(firstDate)}</text>`
       : `<text x="${pad.left}" y="${height - 6}" text-anchor="start" font-size="11" fill="${COLORS.muted}">${escapeHtml(firstDate)}</text>
          <text x="${width - pad.right}" y="${height - 6}" text-anchor="end" font-size="11" fill="${COLORS.muted}">${escapeHtml(lastDate)}</text>`;
 
   box.innerHTML = `
-    <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="일자별 순위 추이 차트">
+    <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="순위 추이 차트">
       ${gridSvg}
       ${pathsSvg}
       ${xLabels}
@@ -1955,27 +1978,24 @@ function renderTrendChart(trend) {
   `;
 }
 
-// Daily sales-index trend: YES24 판매지수 and Aladin 세일즈포인트 on their own scales
-// (the two indexes are not comparable). x is the calendar date; days without a value (the book
-// was not in that store's daily list) are skipped and the line joins the recorded values.
-function renderSalesTrendChart(trend) {
+// Sales-index trend: YES24 판매지수 and Aladin 세일즈포인트 on their own scales (the two indexes
+// are not comparable), on the same period axis as the rank chart. Periods without a value are
+// skipped and the line joins the recorded values; after the last value the line just stops.
+function renderSalesTrendChart(view, gran = state.granularity) {
   const box = $("modal-sales-chart");
+  const { points: trend, axis, label, short } = view;
+  const prevWord = TREND_UNIT[gran].prev;
   const panels = [
     { key: "ys", label: "YES24 판매지수", color: COLORS.blue },
     { key: "ap", label: "알라딘 세일즈포인트", color: COLORS.rust },
   ];
-  const dayNum = (d) => Math.round(Date.parse(`${d}T00:00:00Z`) / 86400000);
-  const shortDate = (d) => d.slice(5).replace("-", "/");
-  // Same span as the rank chart (to the latest collected day), so a line that stops is visible.
-  const span = trendDates(trend);
-  const spanFirst = span[0];
-  const spanLast = span[span.length - 1];
+  const indexOf = new Map(axis.map((k, i) => [k, i]));
 
   const html = panels
     .map((panel) => {
       const pts = trend
-        .filter((pt) => typeof pt[panel.key] === "number")
-        .map((pt) => ({ d: pt.d, n: dayNum(pt.d), v: pt[panel.key] }));
+        .filter((pt) => typeof pt[panel.key] === "number" && indexOf.has(pt.d))
+        .map((pt) => ({ d: pt.d, n: indexOf.get(pt.d), v: pt[panel.key] }));
       if (!pts.length) {
         return `<div class="sales-panel"><div class="sales-panel-head"><span class="legend-item"><span class="legend-dot" style="background:${panel.color}"></span>${panel.label}</span><span class="meta-label">기록 없음</span></div></div>`;
       }
@@ -1984,7 +2004,7 @@ function renderSalesTrendChart(trend) {
       const change = last.v - first.v;
       const changeTxt =
         pts.length > 1
-          ? ` · ${shortDate(first.d)} 대비 <span class="${change >= 0 ? "is-up" : "is-down"}">${change >= 0 ? "▲" : "▼"}${fmtNum(Math.abs(change))}</span>`
+          ? ` · ${escapeHtml(short(first.d))} 대비 <span class="${change >= 0 ? "is-up" : "is-down"}">${change >= 0 ? "▲" : "▼"}${fmtNum(Math.abs(change))}</span>`
           : "";
 
       const width = 640;
@@ -1992,15 +2012,14 @@ function renderSalesTrendChart(trend) {
       const pad = { top: 12, right: 20, bottom: 22, left: 64 };
       const innerW = width - pad.left - pad.right;
       const innerH = height - pad.top - pad.bottom;
-      const minN = dayNum(spanFirst);
-      const maxN = dayNum(spanLast);
+      const maxN = axis.length - 1;
       let minV = Math.min(...pts.map((p) => p.v));
       let maxV = Math.max(...pts.map((p) => p.v));
       if (minV === maxV) {
         minV = Math.max(0, minV - 1);
         maxV += 1;
       }
-      const x = (n) => (maxN === minN ? pad.left + innerW / 2 : pad.left + ((n - minN) / (maxN - minN)) * innerW);
+      const x = (n) => (maxN === 0 ? pad.left + innerW / 2 : pad.left + (n / maxN) * innerW);
       const y = (v) => pad.top + (1 - (v - minV) / (maxV - minV)) * innerH;
 
       const lines =
@@ -2010,9 +2029,9 @@ function renderSalesTrendChart(trend) {
       const dots = pts
         .map((p, i) => {
           const prev = i > 0 ? pts[i - 1] : null;
-          const since = prev && p.n - prev.n === 1 ? "전일" : prev ? `${shortDate(prev.d)} 대비` : "";
+          const since = prev && p.n - prev.n === 1 ? prevWord : prev ? `${short(prev.d)} 대비` : "";
           const delta = prev ? ` (${since} ${p.v - prev.v >= 0 ? "+" : ""}${fmtNum(p.v - prev.v)})` : "";
-          return `<circle cx="${x(p.n).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="3" fill="${panel.color}"><title>${p.d} ${panel.label} ${fmtNum(p.v)}${delta}</title></circle>`;
+          return `<circle cx="${x(p.n).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="3" fill="${panel.color}"><title>${escapeHtml(label(p.d))} ${panel.label} ${fmtNum(p.v)}${escapeHtml(delta)}</title></circle>`;
         })
         .join("");
       const grid = [maxV, minV]
@@ -2023,21 +2042,35 @@ function renderSalesTrendChart(trend) {
         })
         .join("");
       const xLabels =
-        maxN === minN
-          ? `<text x="${x(minN)}" y="${height - 6}" text-anchor="middle" font-size="11" fill="${COLORS.muted}">${escapeHtml(spanFirst)}</text>`
-          : `<text x="${pad.left}" y="${height - 6}" text-anchor="start" font-size="11" fill="${COLORS.muted}">${escapeHtml(spanFirst)}</text>
-             <text x="${width - pad.right}" y="${height - 6}" text-anchor="end" font-size="11" fill="${COLORS.muted}">${escapeHtml(spanLast)}</text>`;
+        maxN === 0
+          ? `<text x="${x(0)}" y="${height - 6}" text-anchor="middle" font-size="11" fill="${COLORS.muted}">${escapeHtml(label(axis[0]))}</text>`
+          : `<text x="${pad.left}" y="${height - 6}" text-anchor="start" font-size="11" fill="${COLORS.muted}">${escapeHtml(label(axis[0]))}</text>
+             <text x="${width - pad.right}" y="${height - 6}" text-anchor="end" font-size="11" fill="${COLORS.muted}">${escapeHtml(label(axis[maxN]))}</text>`;
       return `
         <div class="sales-panel">
           <div class="sales-panel-head">
             <span class="legend-item"><span class="legend-dot" style="background:${panel.color}"></span>${panel.label}</span>
-            <span class="sales-panel-val">${fmtNum(last.v)} <span class="meta-label">(${shortDate(last.d)})</span>${changeTxt}</span>
+            <span class="sales-panel-val">${fmtNum(last.v)} <span class="meta-label">(${escapeHtml(short(last.d))})</span>${changeTxt}</span>
           </div>
-          <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="${panel.label} 일자별 추이">${grid}${lines}${dots}${xLabels}</svg>
+          <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="${panel.label} 추이">${grid}${lines}${dots}${xLabels}</svg>
         </div>`;
     })
     .join("");
   box.innerHTML = html;
+}
+
+function renderBookTrends(bookId) {
+  const gran = state.granularity;
+  const unit = TREND_UNIT[gran];
+  $("trend-chart-title").textContent = `${unit.title} 순위 추이`;
+  $("sales-chart-title").textContent = `${unit.title} 판매지수 추이`;
+  $("sales-chart-note").textContent =
+    gran === "daily"
+      ? "서점 일간 베스트 300위 안에 든 날만 기록되고, 빈 날은 앞뒤 기록을 이어 그립니다"
+      : `그 ${gran === "weekly" ? "주" : "달"} 목록을 받은 시점의 판매지수입니다. 지난 기간을 소급해 받은 목록은 당시 값이 없어 비어 있습니다`;
+  const view = getBookTrendView(bookId, gran);
+  renderTrendChart(view);
+  renderSalesTrendChart(view, gran);
 }
 
 /* Event Wiring */

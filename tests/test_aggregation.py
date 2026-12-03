@@ -693,6 +693,32 @@ class TestAggregation(unittest.TestCase):
         latest2, _ = build_datasets(day, history=hist, monthly_crawls=[])
         self.assertEqual(latest2["periods"]["monthly"]["order"], ["2026-11"])
 
+    def test_late_fetched_list_sales_are_dropped_and_period_trends_built(self) -> None:
+        """A backfilled week shows today's sales index, so only ranks are kept from it."""
+        def week(start: str, end: str, fetched: str, ys: int) -> dict[str, Any]:
+            crawl = _make_week_crawl(start, end, yes24=[_book_entry("yes24", 2, "주간 책", product_id="W1", sales_index=ys)])
+            crawl["fetched_at"] = f"{fetched}T07:00:00+09:00"
+            return crawl
+
+        old = week("2026-11-09", "2026-11-15", "2026-12-03", 5000)  # fetched 18 days late
+        fresh = week("2026-11-23", "2026-11-29", "2026-12-01", 5200)  # fetched 2 days after
+        day = _make_crawl("2026-12-02", yes24=[_book_entry("yes24", 1, "주간 책", product_id="W1", sales_index=5300)], kyobo=[], aladin=[])
+        latest, hist = build_datasets(day, weekly_crawls=[old, fresh])
+
+        by_week = {w["week"]: w for w in hist["weeks"]}
+        old_rec = next(iter(by_week["2026-W46"]["books"].values()))
+        self.assertIsNone(old_rec["ys"])
+        self.assertEqual(old_rec["yr"], 2)  # the rank is kept
+        self.assertFalse(by_week["2026-W46"]["sales"])
+        self.assertEqual(next(iter(by_week["2026-W48"]["books"].values()))["ys"], 5200)
+
+        trends = latest["period_trends"]["weekly"]
+        self.assertEqual(trends["keys"], ["2026-W46", "2026-W48"])
+        self.assertEqual(trends["fields"], ["i", "ur", "yr", "kr", "ka", "ar", "ys", "ap"])
+        (rows,) = trends["books"].values()
+        self.assertEqual([(r[0], r[2], r[6]) for r in rows], [(0, 2, None), (1, 2, 5200)])
+        self.assertNotIn("monthly", latest["period_trends"])
+
     def test_history_from_weekly_lists_is_dropped_once(self) -> None:
         old = {
             "version": 2,

@@ -12,7 +12,7 @@
     href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261203-12" />
+  <link rel="stylesheet" href="./styles.css?v=20261203-13" />
 </head>
 <body>
   <!-- Loading (shown while restoring a saved session) -->
@@ -394,7 +394,7 @@
 
       <div class="modal-chart-section">
         <div class="chart-header">
-          <h3 class="chart-title">일자별 순위 추이</h3>
+          <h3 id="trend-chart-title" class="chart-title">일자별 순위 추이</h3>
           <div id="chart-legend" class="chart-legend"></div>
         </div>
         <div id="modal-chart" class="chart-box"></div>
@@ -402,8 +402,8 @@
 
       <div class="modal-chart-section">
         <div class="chart-header">
-          <h3 class="chart-title">일자별 판매지수 추이</h3>
-          <div class="chart-legend">서점 일간 베스트 300위 안에 든 날만 기록되고, 빈 날은 앞뒤 기록을 이어 그립니다</div>
+          <h3 id="sales-chart-title" class="chart-title">일자별 판매지수 추이</h3>
+          <div id="sales-chart-note" class="chart-legend">서점 일간 베스트 300위 안에 든 날만 기록되고, 빈 날은 앞뒤 기록을 이어 그립니다</div>
         </div>
         <div id="modal-sales-chart" class="chart-box"></div>
       </div>
@@ -412,6 +412,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261203-12" defer></script>
+  <script src="./app.js?v=20261203-13" defer></script>
 </body>
 </html>

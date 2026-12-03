@@ -23,6 +23,10 @@ HISTORY_SOURCES = "daily-lists-v1"
 WEEKLY_SOURCE = "store_weekly"  # period/series "source" for weeks built from weekly lists
 MAX_HISTORY_MONTHS = 36  # monthly-list snapshots kept in history
 MONTHLY_SOURCE = "store_monthly"  # period/series "source" for months built from monthly lists
+# Store list pages show *today's* YES24 판매지수 / Aladin 세일즈포인트 even on a past week or
+# month, so sales values are kept only when the list was fetched soon after the period ended.
+SALES_FRESH_DAYS = {"week": 8, "month": 10}
+PERIOD_TREND_FIELDS = ["i", "ur", "yr", "kr", "ka", "ar", "ys", "ap"]
 HISTORICAL_PERIOD_RANKING_LIMIT = 200
 ARCHIVED_ROLLUP_RANKING_LIMIT = 50
 TOP_LIMIT = 300
@@ -1382,7 +1386,50 @@ def _merge_list_snapshots(
             continue
         snap = build(crawl, book_meta=book_meta, watchlist=watchlist, category=category)
         snaps = [x for x in snaps if x.get(key_field) != snap[key_field]] + [snap]
+    snaps = [_drop_stale_sales(x, SALES_FRESH_DAYS[key_field]) for x in snaps]
     return sorted(snaps, key=lambda x: x["date"])[-keep:]
+
+
+def _drop_stale_sales(snap: dict[str, Any], fresh_days: int) -> dict[str, Any]:
+    """Clear sales values of a week/month list fetched more than ``fresh_days`` after it ended.
+
+    The stores print the current sales index on past lists, so a backfilled week would carry
+    today's value; ranks stay valid. Marks the snapshot ``sales: false`` (idempotent).
+    """
+    if snap.get("sales") is False:
+        return snap
+    try:
+        fetched = date.fromisoformat(str(snap.get("fetched_at") or "")[:10])
+        end = date.fromisoformat(snap["date"])
+    except ValueError:
+        return snap
+    if (fetched - end).days <= fresh_days:
+        return snap
+    books = {bid: {**rec, "ys": None, "ap": None} for bid, rec in (snap.get("books") or {}).items()}
+    return {**snap, "books": books, "sales": False}
+
+
+def _build_period_trends(
+    snaps: list[dict[str, Any]], key_field: str, tk_to_id: dict[str, str]
+) -> dict[str, Any]:
+    """Per-book weekly/monthly trend for the book detail view, in a compact shape.
+
+    ``keys`` lists the periods once; each book has rows ``[i, ur, yr, kr, ka, ar, ys, ap]``
+    (``i`` indexes ``keys``) for the periods it was listed in. Book ids follow the same
+    canonical mapping as the period rankings.
+    """
+    keys = [s[key_field] for s in snaps]
+    books: dict[str, list[list[Any]]] = defaultdict(list)
+    for i, snap in enumerate(snaps):
+        seen: set[str] = set()
+        for bid, rec in (snap.get("books") or {}).items():
+            tk = rec.get("tk") or ""
+            cid = tk_to_id.get(tk, bid) if tk else bid
+            if cid in seen:
+                continue
+            seen.add(cid)
+            books[cid].append([i, rec.get("ur"), rec.get("yr"), rec.get("kr"), rec.get("ka"), rec.get("ar"), rec.get("ys"), rec.get("ap")])
+    return {"keys": keys, "fields": PERIOD_TREND_FIELDS, "books": dict(books)}
 
 
 
@@ -1608,6 +1655,14 @@ def build_datasets(
                     if t_arr:
                         extra_trends[bid] = t_arr
 
+    # Weekly / monthly per-book trends (book detail view in the weekly / monthly views)
+    period_tk_map = _build_canonical_tk_map(list(all_days) + hist_weeks + hist_months, book_meta)
+    period_trends = {
+        gran: _build_period_trends(snaps, key_field, period_tk_map)
+        for gran, snaps, key_field in (("weekly", hist_weeks, "week"), ("monthly", hist_months, "month"))
+        if snaps
+    }
+
     # Rising & New Entries lists (legacy top-level fields for today)
     rising_ids: list[str] = []
     new_entry_ids: list[str] = []
@@ -1728,6 +1783,7 @@ def build_datasets(
         "periods": periods_payload,
         "series": series_payload,
         "book_trends": extra_trends,
+        "period_trends": period_trends,
     }
 
     return latest_payload, updated_history
