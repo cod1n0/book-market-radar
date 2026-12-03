@@ -70,6 +70,7 @@ const COLORS = {
   leafDeep: "#5f7f1f",
   rust: "#b0602c",
   slate: "#5b6f8c",
+  blue: "#2f6db5",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1797,8 +1798,8 @@ function renderTrendChart(trend) {
 
   const series = [
     { key: "ur", label: "통합순위", color: COLORS.ink },
-    { key: "kr", label: "교보", color: COLORS.slate },
-    { key: "yr", label: "YES24", color: COLORS.leafDeep },
+    { key: "kr", label: "교보", color: COLORS.leafDeep }, // store brand colors: Kyobo green,
+    { key: "yr", label: "YES24", color: COLORS.blue }, // YES24 blue
     { key: "ar", label: "알라딘", color: COLORS.rust },
   ];
 
