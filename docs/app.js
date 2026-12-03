@@ -1816,6 +1816,18 @@ function closeBookModal() {
   }
 }
 
+// Snapshot days from the book's first record to the latest collected day, so days the book
+// was out of a store's list can be drawn (the trend itself only holds days it was listed).
+function trendDates(trend) {
+  if (!trend.length) return [];
+  const first = trend[0].d;
+  const days = new Set(trend.map((pt) => pt.d));
+  ((state.data.series && state.data.series.daily) || []).forEach((pt) => {
+    if (pt.period && pt.period >= first) days.add(pt.period);
+  });
+  return [...days].sort();
+}
+
 function renderTrendChart(trend) {
   const legend = $("chart-legend");
   const box = $("modal-chart");
@@ -1839,11 +1851,14 @@ function renderTrendChart(trend) {
     return;
   }
 
+  const dates = trendDates(trend);
+  const byDate = new Map(trend.map((pt) => [pt.d, pt]));
   const width = 640;
-  const height = 180;
-  const pad = { top: 18, right: 20, bottom: 28, left: 42 };
+  const height = 196;
+  const pad = { top: 18, right: 20, bottom: 28, left: 52 };
   const innerW = width - pad.left - pad.right;
-  const innerH = height - pad.top - pad.bottom;
+  const outGap = 16; // space between the lowest rank shown and the "순위 밖" floor
+  const rankH = height - pad.top - pad.bottom - outGap;
 
   const allRanks = [];
   trend.forEach((pt) => {
@@ -1852,56 +1867,60 @@ function renderTrendChart(trend) {
     });
   });
 
-  const minRank = Math.max(1, Math.min(...allRanks, 1));
-  const maxRank = Math.max(20, Math.max(...allRanks, 20));
-  const xPos = (i) =>
-    trend.length === 1
-      ? pad.left + innerW / 2
-      : pad.left + (i / (trend.length - 1)) * innerW;
-  const yPos = (rank) =>
-    pad.top + ((rank - minRank) / Math.max(1, maxRank - minRank)) * innerH;
+  const minRank = 1;
+  const maxRank = Math.max(20, ...allRanks);
+  const xPos = (i) => (dates.length === 1 ? pad.left + innerW / 2 : pad.left + (i / (dates.length - 1)) * innerW);
+  const yPos = (rank) => pad.top + ((rank - minRank) / Math.max(1, maxRank - minRank)) * rankH;
+  const yOut = pad.top + rankH + outGap;
 
   const yTicks = [minRank, Math.round((minRank + maxRank) / 2), maxRank];
-  const gridSvg = yTicks
-    .map((rk) => {
-      const y = yPos(rk).toFixed(1);
-      return `
+  const gridSvg =
+    yTicks
+      .map((rk) => {
+        const y = yPos(rk).toFixed(1);
+        return `
         <line x1="${pad.left}" y1="${y}" x2="${width - pad.right}" y2="${y}" stroke="${COLORS.band}" stroke-dasharray="3,3" />
         <text x="${pad.left - 8}" y="${Number(y) + 4}" text-anchor="end" font-size="11" fill="${COLORS.muted}">${rk}위</text>
       `;
-    })
-    .join("");
+      })
+      .join("") +
+    `<line x1="${pad.left}" y1="${yOut}" x2="${width - pad.right}" y2="${yOut}" stroke="${COLORS.faint}" />
+     <text x="${pad.left - 8}" y="${yOut + 4}" text-anchor="end" font-size="11" fill="${COLORS.muted}">순위 밖</text>`;
 
+  // A store's line runs over every day: ranked days at their rank, other days on the floor.
   const pathsSvg = series
     .map((s) => {
-      const pts = trend
-        .map((pt, i) => (typeof pt[s.key] === "number" ? { x: xPos(i), y: yPos(pt[s.key]), r: pt[s.key], d: pt.d } : null))
-        .filter(Boolean);
-      if (!pts.length) return "";
+      if (!trend.some((pt) => typeof pt[s.key] === "number")) return "";
+      const pts = dates.map((d, i) => {
+        const r = (byDate.get(d) || {})[s.key];
+        const ranked = typeof r === "number";
+        return { x: xPos(i), y: ranked ? yPos(r) : yOut, r: ranked ? r : null, d };
+      });
       const line =
         pts.length > 1
-          ? `<polyline fill="none" stroke="${s.color}" stroke-width="2" points="${pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}" />`
+          ? `<polyline fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" points="${pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}" />`
           : "";
       const dots = pts
-        .map(
-          (p) =>
-            `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="${s.color}"><title>${s.label} ${p.d}: ${p.r}위</title></circle>`
+        .map((p) =>
+          p.r !== null
+            ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="${s.color}"><title>${s.label} ${p.d}: ${p.r}위</title></circle>`
+            : `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.5" fill="${COLORS.paper}" stroke="${s.color}"><title>${s.label} ${p.d}: 순위 밖</title></circle>`
         )
         .join("");
       return line + dots;
     })
     .join("");
 
-  const firstDate = trend[0].d;
-  const lastDate = trend[trend.length - 1].d;
+  const firstDate = dates[0];
+  const lastDate = dates[dates.length - 1];
   const xLabels =
-    trend.length === 1
+    dates.length === 1
       ? `<text x="${xPos(0)}" y="${height - 6}" text-anchor="middle" font-size="11" fill="${COLORS.muted}">${escapeHtml(firstDate)} (1일 차 기준)</text>`
       : `<text x="${pad.left}" y="${height - 6}" text-anchor="start" font-size="11" fill="${COLORS.muted}">${escapeHtml(firstDate)}</text>
          <text x="${width - pad.right}" y="${height - 6}" text-anchor="end" font-size="11" fill="${COLORS.muted}">${escapeHtml(lastDate)}</text>`;
 
   box.innerHTML = `
-    <svg viewBox="0 0 ${width} ${height}" width="100%" height="180" role="img" aria-label="일자별 순위 추이 차트">
+    <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="일자별 순위 추이 차트">
       ${gridSvg}
       ${pathsSvg}
       ${xLabels}
@@ -1910,8 +1929,8 @@ function renderTrendChart(trend) {
 }
 
 // Daily sales-index trend: YES24 판매지수 and Aladin 세일즈포인트 on their own scales
-// (the two indexes are not comparable). x is the calendar date; the line breaks on days the
-// book was not in that store's daily list.
+// (the two indexes are not comparable). x is the calendar date; days without a value (the book
+// was not in that store's daily list) are skipped and the line joins the recorded values.
 function renderSalesTrendChart(trend) {
   const box = $("modal-sales-chart");
   const panels = [
@@ -1920,6 +1939,10 @@ function renderSalesTrendChart(trend) {
   ];
   const dayNum = (d) => Math.round(Date.parse(`${d}T00:00:00Z`) / 86400000);
   const shortDate = (d) => d.slice(5).replace("-", "/");
+  // Same span as the rank chart (to the latest collected day), so a line that stops is visible.
+  const span = trendDates(trend);
+  const spanFirst = span[0];
+  const spanLast = span[span.length - 1];
 
   const html = panels
     .map((panel) => {
@@ -1942,8 +1965,8 @@ function renderSalesTrendChart(trend) {
       const pad = { top: 12, right: 20, bottom: 22, left: 64 };
       const innerW = width - pad.left - pad.right;
       const innerH = height - pad.top - pad.bottom;
-      const minN = first.n;
-      const maxN = last.n;
+      const minN = dayNum(spanFirst);
+      const maxN = dayNum(spanLast);
       let minV = Math.min(...pts.map((p) => p.v));
       let maxV = Math.max(...pts.map((p) => p.v));
       if (minV === maxV) {
@@ -1953,19 +1976,15 @@ function renderSalesTrendChart(trend) {
       const x = (n) => (maxN === minN ? pad.left + innerW / 2 : pad.left + ((n - minN) / (maxN - minN)) * innerW);
       const y = (v) => pad.top + (1 - (v - minV) / (maxV - minV)) * innerH;
 
-      const segments = [];
-      pts.forEach((p, i) => {
-        if (i === 0 || p.n - pts[i - 1].n > 1) segments.push([]);
-        segments[segments.length - 1].push(p);
-      });
-      const lines = segments
-        .filter((seg) => seg.length > 1)
-        .map((seg) => `<polyline fill="none" stroke="${panel.color}" stroke-width="2" points="${seg.map((p) => `${x(p.n).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ")}" />`)
-        .join("");
+      const lines =
+        pts.length > 1
+          ? `<polyline fill="none" stroke="${panel.color}" stroke-width="2" stroke-linejoin="round" points="${pts.map((p) => `${x(p.n).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ")}" />`
+          : "";
       const dots = pts
         .map((p, i) => {
-          const prev = i > 0 && p.n - pts[i - 1].n === 1 ? pts[i - 1] : null;
-          const delta = prev ? ` (전일 ${p.v - prev.v >= 0 ? "+" : ""}${fmtNum(p.v - prev.v)})` : "";
+          const prev = i > 0 ? pts[i - 1] : null;
+          const since = prev && p.n - prev.n === 1 ? "전일" : prev ? `${shortDate(prev.d)} 대비` : "";
+          const delta = prev ? ` (${since} ${p.v - prev.v >= 0 ? "+" : ""}${fmtNum(p.v - prev.v)})` : "";
           return `<circle cx="${x(p.n).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="3" fill="${panel.color}"><title>${p.d} ${panel.label} ${fmtNum(p.v)}${delta}</title></circle>`;
         })
         .join("");
@@ -1978,9 +1997,9 @@ function renderSalesTrendChart(trend) {
         .join("");
       const xLabels =
         maxN === minN
-          ? `<text x="${x(minN)}" y="${height - 6}" text-anchor="middle" font-size="11" fill="${COLORS.muted}">${escapeHtml(first.d)}</text>`
-          : `<text x="${pad.left}" y="${height - 6}" text-anchor="start" font-size="11" fill="${COLORS.muted}">${escapeHtml(first.d)}</text>
-             <text x="${width - pad.right}" y="${height - 6}" text-anchor="end" font-size="11" fill="${COLORS.muted}">${escapeHtml(last.d)}</text>`;
+          ? `<text x="${x(minN)}" y="${height - 6}" text-anchor="middle" font-size="11" fill="${COLORS.muted}">${escapeHtml(spanFirst)}</text>`
+          : `<text x="${pad.left}" y="${height - 6}" text-anchor="start" font-size="11" fill="${COLORS.muted}">${escapeHtml(spanFirst)}</text>
+             <text x="${width - pad.right}" y="${height - 6}" text-anchor="end" font-size="11" fill="${COLORS.muted}">${escapeHtml(spanLast)}</text>`;
       return `
         <div class="sales-panel">
           <div class="sales-panel-head">
