@@ -24,7 +24,7 @@ from crawl_bookstores import crawl_all  # noqa: E402
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run 3-bookstore IT radar crawl and encrypted build.")
-    parser.add_argument("--limit", type=int, default=200, help="Top N books per bookstore (default: 200)")
+    parser.add_argument("--limit", type=int, default=300, help="Top N books per bookstore (default: 300)")
     parser.add_argument(
         "--data-dir",
         type=Path,

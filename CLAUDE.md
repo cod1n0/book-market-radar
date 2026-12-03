@@ -1,6 +1,6 @@
 # Book Market Radar
 
-YES24·교보·알라딘 IT 도서 Top 200을 매일 GitHub Actions로 수집해 암호화하고, `docs/`를 GitHub Pages로 제공한다. 상세 설명은 `README.md`.
+YES24·교보·알라딘 IT 도서 Top 300을 매일 GitHub Actions로 수집해 암호화하고, `docs/`를 GitHub Pages로 제공한다. 상세 설명은 `README.md`.
 
 ## 읽기 범위
 - `docs/data/*.enc.json`은 암호문이다. 읽거나 `grep`하지 않는다.
@@ -8,7 +8,7 @@ YES24·교보·알라딘 IT 도서 Top 200을 매일 GitHub Actions로 수집해
 
 ## 파일 지도
 - `scripts/crawl_bookstores.py`: 서점별 `crawl_yes24` / `crawl_kyobo` / `crawl_aladin`, 통합 `crawl_all`
-- `scripts/build_dataset.py`: `TOPIC_RULES`(주제 태깅), `merge_books`(도서 매칭), `_build_period_aggregation`·`_build_all_periods`(일·주·월 집계), `build_datasets`(최종 페이로드), `compact_latest_payload`(저장용 압축 형식)
+- `scripts/build_dataset.py`: `TOPIC_RULES`(주제 태깅), `compute_composite_score`·`adjust_kyobo_ranks`(통합 점수, 교보 수험서 제외 보정. 공식을 바꾸면 `SCORE_VERSION`을 올려 기록을 재계산), `merge_books`(도서 매칭), `_build_period_aggregation`·`_build_all_periods`(일·주·월 집계), `build_datasets`(최종 페이로드), `compact_latest_payload`(저장용 압축 형식)
 - `scripts/crypto_utils.py`: gzip + PBKDF2 + AES-256-GCM. 브라우저 쪽 복호화는 `docs/app.js`의 `decryptEnvelope`
 - `scripts/run_pipeline.py`: 수집 → 집계 → 암호화 진입점
 - `scripts/rekey.py`, `.github/workflows/rekey.yml`: 비밀번호 변경 후 재암호화(절차는 `README.md`)

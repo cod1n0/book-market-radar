@@ -4,7 +4,7 @@
 
 ## 구성
 
-- `scripts/crawl_bookstores.py`: YES24(`001001003`), 교보문고(`saleCmdtClstCode=33`), 알라딘(`CID=351`) IT Top 200 수집기
+- `scripts/crawl_bookstores.py`: YES24(`001001003`), 교보문고(`saleCmdtClstCode=33`), 알라딘(`CID=351`) IT Top 300 수집기. 교보 목록에는 수험서가 섞여 있어, 통합 점수에는 수험서를 뺀 교보 보정 순위를 씀
 - `scripts/build_dataset.py`: 3사 도서 매칭(ISBN13 우선 + 정규화 도서명/출판사), 통합 랭킹 점수, 일별·주별·월별 기간 집계(랭킹·급상승·신규진입·세부 주제별 시장 현황·출판사별 점유율·기간별 추이), 주제 태깅, Watchlist 매칭, 최근 365일 일별 히스토리 + 장기 주별/월별 요약 보존
 - `scripts/crypto_utils.py`: PBKDF2-HMAC-SHA256(200,000회) + AES-256-GCM 암호화/복호화 (암호화 전에 gzip 압축, 봉투에 `"z": "gzip"` 표시)
 - `scripts/run_pipeline.py`: 크롤링 → 집계 → 암호화 번들(`docs/data/latest.enc.json`, `docs/data/history.enc.json`) 생성 엔트리포인트. 기존 히스토리를 복호화하지 못하면 크롤링 전에 실패하고 아무것도 덮어쓰지 않음. `latest.enc.json`은 기간별 중복 도서 정보를 `catalog`로 분리한 압축 형식으로 저장

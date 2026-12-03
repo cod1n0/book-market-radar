@@ -34,7 +34,7 @@ jobs:
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: |
-          python scripts/run_pipeline.py --limit 200
+          python scripts/run_pipeline.py --limit 300
 
       - name: Commit and push encrypted bundles if changed
         run: |

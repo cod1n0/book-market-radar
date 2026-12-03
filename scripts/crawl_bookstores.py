@@ -1,6 +1,6 @@
 """3-bookstore (YES24, Kyobo, Aladin) Computer/IT bestseller crawler.
 
-Collects Top 200 books per bookstore using fast list pages / public JSON endpoints.
+Collects Top 300 books per bookstore using fast list pages / public JSON endpoints.
 Each store runs in an isolated try/except block so one failure never breaks the run.
 """
 
@@ -116,7 +116,7 @@ def _get_with_retry(
     raise last_exc
 
 
-def crawl_yes24(limit: int = 200) -> list[dict[str, Any]]:
+def crawl_yes24(limit: int = 300) -> list[dict[str, Any]]:
     """Crawl YES24 IT/Mobile (001001003) bestseller list directly from list pages."""
     session = _make_session()
     page_size = 100
@@ -213,7 +213,7 @@ def crawl_yes24(limit: int = 200) -> list[dict[str, Any]]:
     return books[:limit]
 
 
-def crawl_kyobo(limit: int = 200) -> list[dict[str, Any]]:
+def crawl_kyobo(limit: int = 300) -> list[dict[str, Any]]:
     """Crawl Kyobo Book Centre Computer/IT (saleCmdtClstCode=33) online weekly bestsellers."""
     session = _make_session()
     per_page = 50
@@ -287,7 +287,7 @@ def crawl_kyobo(limit: int = 200) -> list[dict[str, Any]]:
     return books[:limit]
 
 
-def crawl_aladin(limit: int = 200) -> list[dict[str, Any]]:
+def crawl_aladin(limit: int = 300) -> list[dict[str, Any]]:
     """Crawl Aladin Computer/Mobile (CID=351) bestseller list."""
     session = _make_session()
     per_page = 50
@@ -400,7 +400,7 @@ def crawl_aladin(limit: int = 200) -> list[dict[str, Any]]:
     return books[:limit]
 
 
-def crawl_all(limit: int = 200) -> dict[str, Any]:
+def crawl_all(limit: int = 300) -> dict[str, Any]:
     """Run all 3 bookstore crawlers in isolated try/except blocks."""
     crawlers = {
         "yes24": crawl_yes24,
@@ -447,6 +447,6 @@ def crawl_all(limit: int = 200) -> dict[str, Any]:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    summary = crawl_all(limit=200)
+    summary = crawl_all(limit=300)
     for k, st in summary["status"].items():
         print(f"{k}: ok={st['ok']} count={st['count']} elapsed={st['elapsed_sec']}s err={st['error']}")

@@ -12,6 +12,8 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 from build_dataset import (  # noqa: E402
     MAX_HISTORY_DAYS,
+    SCORE_VERSION,
+    adjust_kyobo_ranks,
     build_datasets,
     classify_topics,
     compute_composite_score,
@@ -568,8 +570,8 @@ class TestAggregation(unittest.TestCase):
         monthly_periods = [p["period"] for p in latest["series"]["monthly"]]
         self.assertEqual(monthly_periods, ["2026-11", "2026-12"])
 
-        # Weekly W50 tie-break: both books have identical average score (rank 1 on YES24 only),
-        # but Book Alpha has 2 days_in_period vs Book Beta's 1 day -> Book Alpha must rank #1!
+        # Weekly W50: both books are rank 1 on YES24 only, but Book Beta is absent on one of
+        # the 2 days, so its period score is halved -> Book Alpha must rank #1!
         w50 = latest["periods"]["weekly"]["items"]["2026-W50"]
         self.assertEqual(w50["rankings"][0]["title"], "책 알파 AI")
         self.assertEqual(w50["rankings"][0]["days_in_period"], 2)
@@ -581,6 +583,85 @@ class TestAggregation(unittest.TestCase):
         d_last = latest["periods"]["daily"]["items"]["2026-12-08"]
         self.assertEqual(d_last["rankings"][0]["title"], "책 베타 AI")
         self.assertEqual(d_last["rankings"][1]["title"], "책 알파 AI")
+
+    def test_period_score_counts_absent_days_as_zero(self) -> None:
+        """A book that charted every day beats one that peaked on a single day."""
+        dates = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"]
+        hist = None
+        latest = None
+        for d_str in dates:
+            # YES24 + Aladin only: Kyobo ranks are re-ranked, which would blur this check.
+            yes24 = [_book_entry("yes24", 20, "꾸준한 책", publisher="출판사A", product_id="S1")]
+            aladin = [_book_entry("aladin", 20, "꾸준한 책", publisher="출판사A", product_id="S1")]
+            if d_str == "2026-12-08":
+                yes24.insert(0, _book_entry("yes24", 1, "하루 반짝 책", publisher="출판사B", product_id="F1"))
+                aladin.insert(0, _book_entry("aladin", 1, "하루 반짝 책", publisher="출판사B", product_id="F1"))
+            latest, hist = build_datasets(_make_crawl(d_str, yes24=yes24, kyobo=[], aladin=aladin), history=hist)
+
+        assert latest is not None
+        daily_score = compute_composite_score(20, None, 20)
+        flash_daily = compute_composite_score(1, None, 1)
+        self.assertGreater(flash_daily, daily_score)  # the flash book wins its single day
+
+        week = latest["periods"]["weekly"]["items"]["2026-W50"]
+        self.assertEqual(week["days_count"], 4)
+        by_title = {b["title"]: b for b in week["rankings"]}
+        self.assertEqual(week["rankings"][0]["title"], "꾸준한 책")
+        self.assertAlmostEqual(by_title["꾸준한 책"]["score"], daily_score, delta=0.1)
+        self.assertAlmostEqual(by_title["하루 반짝 책"]["score"], flash_daily / 4, delta=0.1)
+        self.assertEqual(by_title["하루 반짝 책"]["days_in_period"], 1)
+
+        # Daily periods are unchanged: a single day's score is the composite score itself.
+        day = latest["periods"]["daily"]["items"]["2026-12-08"]
+        self.assertEqual(day["rankings"][0]["title"], "하루 반짝 책")
+        self.assertAlmostEqual(day["rankings"][0]["score"], flash_daily, delta=0.1)
+
+    def test_adjust_kyobo_ranks_skips_exam_books(self) -> None:
+        adj = adjust_kyobo_ranks([("g1", 1, False), ("e1", 2, True), ("e2", 3, True), ("g2", 4, False), ("g3", 6, False)])
+        self.assertEqual(adj, {"g1": 1, "e1": 2, "e2": 3, "g2": 2, "g3": 3})
+
+    def test_kyobo_exam_books_do_not_push_down_general_books(self) -> None:
+        kyobo = [
+            _book_entry("kyobo", 1, "2027 시나공 정보처리기사 필기", publisher="길벗", product_id="K1"),
+            _book_entry("kyobo", 2, "2027 이기적 컴퓨터활용능력 1급 필기", publisher="영진닷컴", product_id="K2"),
+            _book_entry("kyobo", 3, "클로드 코드 입문", publisher="한빛미디어", product_id="K3"),
+        ]
+        latest, hist = build_datasets(_make_crawl("2026-12-07", yes24=[], kyobo=kyobo, aladin=[]))
+        by_title = {r["title"]: r for r in latest["unified"]}
+
+        general = by_title["클로드 코드 입문"]
+        self.assertEqual(general["kyobo_rank"], 3)  # the raw rank is kept for display
+        self.assertEqual(general["kyobo_rank_adj"], 1)
+        self.assertEqual(general["composite_score"], compute_composite_score(None, 1, None))
+
+        exam = by_title["2027 이기적 컴퓨터활용능력 1급 필기"]
+        self.assertIn("자격증/수험서", exam["tags"])
+        self.assertEqual(exam["kyobo_rank_adj"], 2)  # option A: exam books keep their own rank
+
+        day = hist["days"][-1]
+        self.assertEqual(day["sv"], SCORE_VERSION)
+        self.assertEqual({rec["ka"] for rec in day["books"].values()}, {1, 2})
+
+    def test_old_history_days_are_rescored(self) -> None:
+        kyobo = [
+            _book_entry("kyobo", 1, "2027 시나공 정보처리기사 필기", publisher="길벗", product_id="K1"),
+            _book_entry("kyobo", 2, "클로드 코드 입문", publisher="한빛미디어", product_id="K3"),
+        ]
+        _, hist = build_datasets(_make_crawl("2026-12-07", yes24=[], kyobo=kyobo, aladin=[]))
+        # Simulate a day stored by the previous formula: no adjusted rank, raw-rank score.
+        old_day = hist["days"][0]
+        old_day.pop("sv")
+        for rec in old_day["books"].values():
+            rec.pop("ka")
+            rec["sc"] = 0.0
+
+        latest, hist2 = build_datasets(_make_crawl("2026-12-08", yes24=[], kyobo=kyobo, aladin=[]), history=hist)
+        rescored = hist2["days"][0]
+        self.assertEqual(rescored["sv"], SCORE_VERSION)
+        scores = sorted(rec["sc"] for rec in rescored["books"].values())
+        self.assertEqual(scores, sorted([compute_composite_score(None, 1, None)] * 2))
+        # Day-over-day deltas compare against the rescored unified ranks, so nothing moved.
+        self.assertEqual({r["delta_rank"] for r in latest["unified"]}, {0})
 
     def test_iso_week_label_format(self) -> None:
         self.assertEqual(get_iso_week_key("2026-12-02"), "2026-W49")

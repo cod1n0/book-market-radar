@@ -18,7 +18,10 @@ MAX_WEEKLY_PERIODS_IN_LATEST = 52
 MAX_MONTHLY_PERIODS_IN_LATEST = 24
 HISTORICAL_PERIOD_RANKING_LIMIT = 200
 ARCHIVED_ROLLUP_RANKING_LIMIT = 50
-TOP_LIMIT = 200
+TOP_LIMIT = 300
+# Bump when the daily score formula changes so stored history days get rescored.
+SCORE_VERSION = 2
+EXAM_TOPIC = "자격증/수험서"
 # "급상승 1위" highlight only considers books inside this unified rank, so a jump
 # from 340위 to 292위 does not outrank real movers near the top of the chart.
 HIGHLIGHT_MAX_RANK = 100
@@ -150,6 +153,57 @@ def compute_composite_score(
     store_count = len(ranks)
     bonus = 22.0 if store_count == 3 else (10.0 if store_count == 2 else 0.0)
     return round(min(100.0, (pts + bonus) / 3.22), 1)
+
+
+def adjust_kyobo_ranks(entries: list[tuple[Any, int, bool]]) -> dict[Any, int]:
+    """Re-rank Kyobo's list without exam-prep books.
+
+    Kyobo's Computer/IT bestseller list mixes in certification/exam books, which YES24 and
+    Aladin list in a separate category. A general IT book's Kyobo rank is therefore pushed
+    down by every exam book above it. ``entries`` are ``(key, kyobo_rank, is_exam)``; general
+    books get their position among general books, exam books keep their original rank.
+    """
+    adjusted: dict[Any, int] = {}
+    general_pos = 0
+    for key, rank, is_exam in sorted(entries, key=lambda e: e[1]):
+        if is_exam:
+            adjusted[key] = rank
+        else:
+            general_pos += 1
+            adjusted[key] = general_pos
+    return adjusted
+
+
+def _rescore_history_day(day: dict[str, Any], book_meta: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Recompute a stored day's Kyobo-adjusted ranks, scores and unified ranks with the current formula."""
+    if day.get("sv") == SCORE_VERSION:
+        return day
+    books = {bid: dict(rec) for bid, rec in (day.get("books") or {}).items()}
+
+    def is_exam(bid: str) -> bool:
+        meta = book_meta.get(bid) or {}
+        tags = meta.get("tags") or classify_topics(meta.get("title", ""), meta.get("subtitle", ""))
+        return EXAM_TOPIC in tags
+
+    adj = adjust_kyobo_ranks([(bid, rec["kr"], is_exam(bid)) for bid, rec in books.items() if rec.get("kr") is not None])
+    for bid, rec in books.items():
+        rec["ka"] = adj.get(bid)
+        rec["sc"] = compute_composite_score(rec.get("yr"), rec["ka"], rec.get("ar"))
+
+    def sort_key(item: tuple[str, dict[str, Any]]) -> tuple[Any, ...]:
+        bid, rec = item
+        ranks = [r for r in (rec.get("yr"), rec.get("kr"), rec.get("ar")) if r is not None]
+        return (
+            -rec["sc"],
+            -(rec.get("ys") or 0),
+            -len(ranks),
+            min(ranks) if ranks else 999_999,
+            (book_meta.get(bid) or {}).get("title", ""),
+        )
+
+    for idx, (_, rec) in enumerate(sorted(books.items(), key=sort_key), start=1):
+        rec["ur"] = idx
+    return {**day, "books": books, "sv": SCORE_VERSION}
 
 
 def load_watchlist(path: Path | str) -> dict[str, Any]:
@@ -504,8 +558,10 @@ def _build_period_aggregation(
         meta = _resolve_meta(cid, tk, book_meta, meta_by_tk)
 
         days_in_period = len(obs_list)
+        # Average over every snapshot day in the period, counting absent days as 0,
+        # so one strong day cannot outrank a book that charted all period long.
         scores = [float(o["sc"]) for _, o in obs_list if o.get("sc") is not None]
-        avg_score = round(sum(scores) / len(scores), 1) if scores else 0.0
+        avg_score = round(sum(scores) / days_count, 1) if scores else 0.0
 
         urs = [int(o["ur"]) for _, o in obs_list if o.get("ur") is not None]
         avg_rank = round(sum(urs) / len(urs), 1) if urs else None
@@ -514,6 +570,7 @@ def _build_period_aggregation(
         yr_vals = [int(o["yr"]) for _, o in obs_list if o.get("yr") is not None]
         ys_vals = [int(o["ys"]) for _, o in obs_list if o.get("ys") is not None]
         kr_vals = [int(o["kr"]) for _, o in obs_list if o.get("kr") is not None]
+        ka_vals = [int(o["ka"]) for _, o in obs_list if o.get("ka") is not None]
         ar_vals = [int(o["ar"]) for _, o in obs_list if o.get("ar") is not None]
         ap_vals = [int(o["ap"]) for _, o in obs_list if o.get("ap") is not None]
 
@@ -523,6 +580,7 @@ def _build_period_aggregation(
         yes24_sales_span_delta = (ys_vals[-1] - ys_vals[0]) if len(ys_vals) >= 2 else None
 
         kyobo_rank = kr_vals[-1] if kr_vals else None
+        kyobo_rank_adj = ka_vals[-1] if ka_vals else kyobo_rank
         aladin_rank = ar_vals[-1] if ar_vals else None
         aladin_sales_point = ap_vals[-1] if ap_vals else None
         aladin_sales_span_delta = (ap_vals[-1] - ap_vals[0]) if len(ap_vals) >= 2 else None
@@ -558,6 +616,7 @@ def _build_period_aggregation(
                 "yes24_sales_max": yes24_sales_max,
                 "_ys_span_delta": yes24_sales_span_delta,
                 "kyobo_rank": kyobo_rank,
+                "kyobo_rank_adj": kyobo_rank_adj,
                 "kyobo_rating": meta.get("kyobo_rating"),
                 "kyobo_reviews": meta.get("kyobo_reviews"),
                 "aladin_rank": aladin_rank,
@@ -1038,6 +1097,7 @@ def build_datasets(
     book_meta: dict[str, dict[str, Any]] = {
         k: dict(v) for k, v in (history.get("book_meta") or {}).items()
     }
+    hist_days = [_rescore_history_day(d, book_meta) for d in hist_days]
     archived_rollups: dict[str, dict[str, Any]] = {
         "weekly": dict((history.get("archived_rollups") or {}).get("weekly") or {}),
         "monthly": dict((history.get("archived_rollups") or {}).get("monthly") or {}),
@@ -1061,10 +1121,18 @@ def build_datasets(
                 prev_by_tk[tk] = rec
 
     merged = merge_books(stores_raw)
+    entry_tags = [classify_topics(e["title"], e.get("subtitle", "")) for e in merged]
+    kyobo_adj = adjust_kyobo_ranks(
+        [
+            (i, e["stores"]["kyobo"]["rank"], EXAM_TOPIC in entry_tags[i])
+            for i, e in enumerate(merged)
+            if "kyobo" in e["stores"]
+        ]
+    )
 
     # First pass: compute composite score & rank
     rows: list[dict[str, Any]] = []
-    for entry in merged:
+    for entry_idx, entry in enumerate(merged):
         st_map = entry["stores"]
         y = st_map.get("yes24")
         k = st_map.get("kyobo")
@@ -1076,12 +1144,13 @@ def build_datasets(
         y_sales = y.get("sales_index") if y else None
         a_sales = a.get("sales_point") if a else None
 
-        score = compute_composite_score(y_rank, k_rank, a_rank)
+        k_rank_adj = kyobo_adj.get(entry_idx)
+        score = compute_composite_score(y_rank, k_rank_adj, a_rank)
         min_rank = min(r for r in (y_rank, k_rank, a_rank) if r is not None)
         bid = _build_stable_id(entry)
         tk = entry["title_key"]
 
-        tags = classify_topics(entry["title"], entry.get("subtitle", ""))
+        tags = entry_tags[entry_idx]
         is_watched, watch_reason = match_watchlist(entry, watchlist)
         recent = _is_recent_release(entry.get("pub_date", ""), today)
 
@@ -1102,6 +1171,7 @@ def build_datasets(
                 "yes24_sales": y_sales,
                 "yes24_url": y.get("url") if y else None,
                 "kyobo_rank": k_rank,
+                "kyobo_rank_adj": k_rank_adj,
                 "kyobo_rating": k.get("rating") if k else None,
                 "kyobo_reviews": k.get("review_count") if k else None,
                 "kyobo_url": k.get("url") if k else None,
@@ -1187,6 +1257,7 @@ def build_datasets(
             "yr": row["yes24_rank"],
             "ys": row["yes24_sales"],
             "kr": row["kyobo_rank"],
+            "ka": row["kyobo_rank_adj"],
             "ar": row["aladin_rank"],
             "ap": row["aladin_sales_point"],
         }
@@ -1218,6 +1289,7 @@ def build_datasets(
             "fetched_at": fetched_at,
             "status": store_status,
             "books": today_hist_books,
+            "sv": SCORE_VERSION,
         }
     )
     all_days.sort(key=lambda d: d["date"])
@@ -1273,6 +1345,7 @@ def build_datasets(
                         "yr": rec.get("yr"),
                         "ys": rec.get("ys"),
                         "kr": rec.get("kr"),
+                        "ka": rec.get("ka"),
                         "ar": rec.get("ar"),
                         "ap": rec.get("ap"),
                     }

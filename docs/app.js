@@ -480,7 +480,7 @@ function renderKpis(period) {
   $("kpi-total").textContent = `${fmtNum(kpi.total_books)}권`;
   $("kpi-total-sub").textContent =
     gran === "daily"
-      ? `${period.label} · 3사 IT Top 200 통합`
+      ? `${period.label} · 3사 IT Top 300 통합`
       : `${period.label} · ${period.days_count}일 누적`;
 
   $("kpi-overlap").textContent = `${fmtNum(kpi.three_store_overlap)}권`;
@@ -582,6 +582,12 @@ function sortBooks(books) {
     }
     return (va - vb) * dir;
   });
+}
+
+// Kyobo's IT list includes exam-prep books; scores use the rank among general IT books.
+function kyoboAdjNote(b) {
+  const adj = b.kyobo_rank_adj;
+  return adj && b.kyobo_rank && adj !== b.kyobo_rank ? `수험서 제외 ${adj}위` : "";
 }
 
 function renderDeltaBadge(delta, isNew) {
@@ -754,8 +760,8 @@ function renderStandardRankingTable(period) {
   $("th-period-days").hidden = !isMultiDayMode;
   $("unified-section-title").textContent = `3사 통합 IT 베스트셀러 랭킹 · ${period.label}`;
   $("unified-section-desc").textContent = isMultiDayMode
-    ? `${GRANULARITY_LABELS[state.granularity]} 평균 통합점수 기준 정렬(${period.days_count}일 누적 · 동점 시 진입일수 및 최대 판매지수 우선). 이전 기간 순위 대조는 상단 '순위 변동표'에서 확인할 수 있습니다.`
-    : "각 서점 순위 점수(1~200위)와 다중 서점 교차 진입 가산점을 합산해 100점 만점으로 산출합니다. 행을 클릭하면 상세 추이를 볼 수 있습니다.";
+    ? `${GRANULARITY_LABELS[state.granularity]} 평균 통합점수 기준 정렬(${period.days_count}일 누적 · 미진입일은 0점으로 평균 · 동점 시 진입일수 및 최대 판매지수 우선). 이전 기간 순위 대조는 상단 '순위 변동표'에서 확인할 수 있습니다.`
+    : "각 서점 순위 점수(1~300위, 교보는 수험서 제외 순위)와 다중 서점 교차 진입 가산점을 합산해 100점 만점으로 산출합니다. 행을 클릭하면 상세 추이를 볼 수 있습니다.";
 
   const allRows = period.rankings || [];
   const filtered = sortBooks(filterBooks(allRows));
@@ -818,7 +824,7 @@ function renderStandardRankingTable(period) {
         : `<span class="cell-empty">—</span>`;
 
       const kCell = b.kyobo_rank
-        ? `<span class="store-cell-rank">${b.kyobo_rank}위</span>${renderInlineDelta(b.kyobo_delta)}<span class="store-cell-sub">${b.kyobo_rating ? `★ ${b.kyobo_rating}` : "—"}${b.kyobo_reviews ? ` (${fmtNum(b.kyobo_reviews)})` : ""}</span>`
+        ? `<span class="store-cell-rank">${b.kyobo_rank}위</span>${renderInlineDelta(b.kyobo_delta)}${kyoboAdjNote(b) ? `<span class="store-cell-sub">${kyoboAdjNote(b)}</span>` : ""}<span class="store-cell-sub">${b.kyobo_rating ? `★ ${b.kyobo_rating}` : "—"}${b.kyobo_reviews ? ` (${fmtNum(b.kyobo_reviews)})` : ""}</span>`
         : `<span class="cell-empty">—</span>`;
 
       const aCell = b.aladin_rank
@@ -1468,7 +1474,7 @@ function renderRawTab() {
   const isLatestDaily = state.granularity === "daily" && period && period.period === d.date_kst;
   if (!isLatestDaily) {
     noteEl.hidden = false;
-    noteEl.innerHTML = `<strong>최신 원본 기준 (${escapeHtml(d.date_kst)})</strong> — 서점별 원본 Top 200 목록은 최신 수집일 기준 데이터를 표시합니다. 기간별 통합 순위와 통계는 <strong>3사 통합 랭킹</strong> 및 <strong>기간별 통계</strong> 탭에서 확인하세요.`;
+    noteEl.innerHTML = `<strong>최신 원본 기준 (${escapeHtml(d.date_kst)})</strong> — 서점별 원본 Top 300 목록은 최신 수집일 기준 데이터를 표시합니다. 기간별 통합 순위와 통계는 <strong>3사 통합 랭킹</strong> 및 <strong>기간별 통계</strong> 탭에서 확인하세요.`;
   } else {
     noteEl.hidden = true;
   }
@@ -1563,8 +1569,8 @@ function renderWatchlistTab() {
   if (!watched.length) {
     container.innerHTML = `
       <div class="empty-state">
-        <strong>${escapeHtml(period.label)} 3사 IT Top 200 내 매칭된 자사·관심 도서가 없습니다.</strong>
-        설정한 출판사/도서가 IT 베스트셀러 200위권에 진입하면 자동으로 이 탭에 고정 표시됩니다.
+        <strong>${escapeHtml(period.label)} 3사 IT Top 300 내 매칭된 자사·관심 도서가 없습니다.</strong>
+        설정한 출판사/도서가 IT 베스트셀러 300위권에 진입하면 자동으로 이 탭에 고정 표시됩니다.
       </div>
     `;
     return;
@@ -1699,6 +1705,7 @@ function openBookModal(bookId) {
     <div class="modal-store-box">
       <div class="modal-store-name">교보문고 (컴퓨터/IT)</div>
       <div class="modal-store-rank">${book.kyobo_rank ? `${book.kyobo_rank}위` : "순위권 외"} ${renderInlineDelta(book.kyobo_delta)}</div>
+      ${kyoboAdjNote(book) ? `<div class="modal-store-extra">${kyoboAdjNote(book)} (통합 점수 기준)</div>` : ""}
       <div class="modal-store-extra">${book.kyobo_rating ? `평점 ★ ${book.kyobo_rating} (${fmtNum(book.kyobo_reviews)}건)` : "평점 정보 없음"}</div>
     </div>
     <div class="modal-store-box">
