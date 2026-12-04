@@ -1718,6 +1718,16 @@ function renderWatchlistTab() {
   `;
 }
 
+// Tab changes get their own history entry, so the back button returns to the previous tab
+// instead of leaving the dashboard.
+function goToTab(tab) {
+  if (tab !== state.activeTab) {
+    state.activeTab = tab;
+    history.pushState({ tab }, "");
+  }
+  renderActiveTab();
+}
+
 function renderActiveTab() {
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     const active = btn.dataset.tab === state.activeTab;
@@ -1829,11 +1839,26 @@ function openBookModal(bookId) {
   document.body.style.overflow = "hidden";
   document.querySelector("#detail-modal .modal-sheet").scrollTop = 0;
   $("modal-close-btn").focus();
+  if (!(history.state && history.state.modal)) {
+    history.pushState({ tab: state.activeTab, modal: true }, "");
+  }
 }
 
 let lastFocusBeforeModal = null;
 
+// Closing through the UI steps back over the modal's history entry, so the browser's back button
+// and the close button leave the same history behind. popstate then hides the modal.
 function closeBookModal() {
+  if (history.state && history.state.modal) {
+    history.back();
+    return;
+  }
+  hideBookModal();
+}
+
+function hideBookModal() {
+  $("chart-tip").hidden = true;
+  if ($("detail-modal").hidden) return;
   $("detail-modal").hidden = true;
   document.body.style.overflow = "";
   if (lastFocusBeforeModal && document.contains(lastFocusBeforeModal)) {
@@ -1876,6 +1901,43 @@ function getBookTrendView(bookId, gran = state.granularity) {
     label: (k) => (items[k] && items[k].label) || k,
     short: (k) => (gran === "weekly" ? k.replace(/^\d{4}-/, "") : k),
   };
+}
+
+// Transparent hover columns, one per period on the x axis, each carrying its tooltip lines.
+// tipOf(i) returns the lines for period i, or null for a period with nothing to show.
+const TIP_SEP = String.fromCharCode(10); // newline; the tooltip keeps line breaks (pre-line)
+
+function chartHitColumns(count, xPos, top, height, tipOf) {
+  const out = [];
+  for (let i = 0; i < count; i += 1) {
+    const lines = tipOf(i);
+    if (!lines) continue;
+    const left = i === 0 ? xPos(0) - 8 : (xPos(i - 1) + xPos(i)) / 2;
+    const right = i === count - 1 ? xPos(i) + 8 : (xPos(i) + xPos(i + 1)) / 2;
+    out.push(
+      `<rect class="chart-hit" x="${left.toFixed(1)}" y="${top.toFixed(1)}" width="${Math.max(1, right - left).toFixed(1)}" height="${height.toFixed(1)}" data-tip="${escapeHtml(lines.join(TIP_SEP))}" />`
+    );
+  }
+  return out.join("");
+}
+
+function showChartTip(e) {
+  const hit = e.target instanceof Element ? e.target.closest(".chart-hit") : null;
+  const tip = $("chart-tip");
+  if (!hit) {
+    tip.hidden = true;
+    return;
+  }
+  tip.textContent = hit.dataset.tip;
+  tip.hidden = false;
+  const gap = 14;
+  const { offsetWidth: w, offsetHeight: h } = tip;
+  let left = e.clientX + gap;
+  let top = e.clientY + gap;
+  if (left + w > window.innerWidth - 8) left = e.clientX - gap - w;
+  if (top + h > window.innerHeight - 8) top = e.clientY - gap - h;
+  tip.style.left = `${Math.max(8, left)}px`;
+  tip.style.top = `${Math.max(8, top)}px`;
 }
 
 function renderTrendChart(view) {
@@ -1953,13 +2015,19 @@ function renderTrendChart(view) {
       const dots = pts
         .map((p) =>
           p.r !== null
-            ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="${s.color}"><title>${s.label} ${escapeHtml(label(p.d))}: ${p.r}위</title></circle>`
-            : `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.5" fill="${COLORS.paper}" stroke="${s.color}"><title>${s.label} ${escapeHtml(label(p.d))}: 순위 밖</title></circle>`
+            ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="${s.color}" />`
+            : `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.5" fill="${COLORS.paper}" stroke="${s.color}" />`
         )
         .join("");
       return line + dots;
     })
     .join("");
+
+  const shown = series.filter((s) => trend.some((pt) => typeof pt[s.key] === "number"));
+  const hitsSvg = chartHitColumns(dates.length, xPos, pad.top, yOut + 6 - pad.top, (i) => {
+    const pt = byDate.get(dates[i]) || {};
+    return [label(dates[i]), ...shown.map((s) => `${s.label} ${typeof pt[s.key] === "number" ? `${pt[s.key]}위` : "순위 밖"}`)];
+  });
 
   const firstDate = label(dates[0]);
   const lastDate = label(dates[dates.length - 1]);
@@ -1974,6 +2042,7 @@ function renderTrendChart(view) {
       ${gridSvg}
       ${pathsSvg}
       ${xLabels}
+      ${hitsSvg}
     </svg>
   `;
 }
@@ -2027,13 +2096,21 @@ function renderSalesTrendChart(view, gran = state.granularity) {
           ? `<polyline fill="none" stroke="${panel.color}" stroke-width="2" stroke-linejoin="round" points="${pts.map((p) => `${x(p.n).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ")}" />`
           : "";
       const dots = pts
-        .map((p, i) => {
-          const prev = i > 0 ? pts[i - 1] : null;
-          const since = prev && p.n - prev.n === 1 ? prevWord : prev ? `${short(prev.d)} 대비` : "";
-          const delta = prev ? ` (${since} ${p.v - prev.v >= 0 ? "+" : ""}${fmtNum(p.v - prev.v)})` : "";
-          return `<circle cx="${x(p.n).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="3" fill="${panel.color}"><title>${escapeHtml(label(p.d))} ${panel.label} ${fmtNum(p.v)}${escapeHtml(delta)}</title></circle>`;
-        })
+        .map((p) => `<circle cx="${x(p.n).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="3" fill="${panel.color}" />`)
         .join("");
+      const byN = new Map(pts.map((p, i) => [p.n, i]));
+      const hits = chartHitColumns(axis.length, x, pad.top, innerH, (n) => {
+        if (!byN.has(n)) return null;
+        const i = byN.get(n);
+        const p = pts[i];
+        const prev = i > 0 ? pts[i - 1] : null;
+        const lines = [label(p.d), `${panel.label} ${fmtNum(p.v)}`];
+        if (prev) {
+          const since = p.n - prev.n === 1 ? prevWord : `${short(prev.d)} 대비`;
+          lines.push(`${since} ${p.v - prev.v >= 0 ? "+" : ""}${fmtNum(p.v - prev.v)}`);
+        }
+        return lines;
+      });
       const grid = [maxV, minV]
         .map((v) => {
           const yy = y(v).toFixed(1);
@@ -2052,7 +2129,7 @@ function renderSalesTrendChart(view, gran = state.granularity) {
             <span class="legend-item"><span class="legend-dot" style="background:${panel.color}"></span>${panel.label}</span>
             <span class="sales-panel-val">${fmtNum(last.v)} <span class="meta-label">(${escapeHtml(short(last.d))})</span>${changeTxt}</span>
           </div>
-          <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="${panel.label} 추이">${grid}${lines}${dots}${xLabels}</svg>
+          <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="${panel.label} 추이">${grid}${lines}${dots}${xLabels}${hits}</svg>
         </div>`;
     })
     .join("");
@@ -2195,9 +2272,8 @@ function bindEvents() {
     state.topic = row.dataset.filterTopic || "";
     state.publisher = "";
     state.page = 1;
-    state.activeTab = "unified";
     populateFilters(getActivePeriod());
-    renderActiveTab();
+    goToTab("unified");
   });
 
   $("publisher-stats-tbody").addEventListener("click", (e) => {
@@ -2206,27 +2282,23 @@ function bindEvents() {
     state.publisher = row.dataset.filterPublisher || "";
     state.topic = "";
     state.page = 1;
-    state.activeTab = "unified";
     populateFilters(getActivePeriod());
-    renderActiveTab();
+    goToTab("unified");
   });
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.activeTab = btn.dataset.tab;
-      renderActiveTab();
+      goToTab(btn.dataset.tab);
     });
   });
 
   $("kpi-watch-card").addEventListener("click", () => {
-    state.activeTab = "watchlist";
-    renderActiveTab();
+    goToTab("watchlist");
   });
   $("kpi-watch-card").addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      state.activeTab = "watchlist";
-      renderActiveTab();
+      goToTab("watchlist");
     }
   });
 
@@ -2323,6 +2395,26 @@ function bindEvents() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !$("detail-modal").hidden) {
       closeBookModal();
+    }
+  });
+
+  ["modal-chart", "modal-sales-chart"].forEach((id) => {
+    $(id).addEventListener("pointermove", showChartTip);
+    $(id).addEventListener("pointerdown", showChartTip);
+    $(id).addEventListener("pointerleave", () => {
+      $("chart-tip").hidden = true;
+    });
+  });
+  $("detail-modal").addEventListener("scroll", () => ($("chart-tip").hidden = true), true);
+
+  history.replaceState({ tab: state.activeTab }, "");
+  window.addEventListener("popstate", (e) => {
+    const st = e.state || {};
+    if (!st.modal) hideBookModal();
+    const tab = st.tab || "unified";
+    if (tab !== state.activeTab) {
+      state.activeTab = tab;
+      if (state.data) renderActiveTab();
     }
   });
 }

@@ -1498,3 +1498,22 @@ th.sort-desc .th-sub {
     animation: none !important;
   }
 }
+
+/* Book detail chart hover */
+.chart-hit { fill: transparent; cursor: crosshair; }
+.chart-hit:hover { fill: var(--ink); fill-opacity: 0.06; }
+.chart-tip {
+  position: fixed;
+  z-index: 1000;
+  pointer-events: none;
+  max-width: 260px;
+  padding: 6px 9px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-line;
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+.chart-tip[hidden] { display: none; }
