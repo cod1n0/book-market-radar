@@ -254,6 +254,7 @@ async function tryUnlock(password, { silentFail = false } = {}) {
   showView("app");
   try {
     initDashboard();
+    recordView({ replace: true });
   } catch (err) {
     console.error(err);
     const main = document.querySelector("#app-view .main");
@@ -405,6 +406,17 @@ function formatPeriodOptionLabel(granularity, pObj, isLatest) {
 
 /* Dashboard Initialization */
 function initDashboard() {
+  renderCategoryChrome();
+  state.granularity = "daily";
+  state.periodKey = getPeriodBucket("daily").latest;
+  state.page = 1;
+  state.showAllPublishers = false;
+  syncPeriodControls();
+  refreshForActivePeriod();
+}
+
+// Header meta, store badges and footer for the category being shown.
+function renderCategoryChrome() {
   syncCategoryControls();
   const d = state.data;
   $("meta-date").textContent = d.date_kst || "—";
@@ -416,16 +428,52 @@ function initDashboard() {
 
   renderStoreBadges(d.status || {});
 
-  state.granularity = "daily";
-  state.periodKey = getPeriodBucket("daily").latest;
-  state.page = 1;
-  state.showAllPublishers = false;
-
   const retentionDays = d.history_retention_days || 365;
   const wCount = (d.series?.weekly || []).length;
   const mCount = (d.series?.monthly || []).length;
   $("footer-history-info").textContent = `누적 일별 ${d.history_days_count || 1}일 (최대 ${retentionDays}일 보관) · 주별 ${wCount}주 · 월별 ${mCount}개월`;
+}
 
+/* Browser history: every view change made with the dashboard's own buttons and selects gets a
+   history entry, so the back button walks back through them (category, 일별/주별/월별, period,
+   tab, ranking view, filters, sort, page) instead of leaving the site. */
+const VIEW_KEYS = [
+  "category", "granularity", "periodKey", "rankingView", "userPickedRankingView",
+  "matrixRankMetric", "matrixSalesMetric", "matrixWindow", "statsMetric", "showAllPublishers",
+  "activeTab", "rawStore", "search", "publisher", "overlap", "topic", "sortKey", "sortDir", "page",
+];
+
+function viewSnapshot() {
+  return Object.fromEntries(VIEW_KEYS.map((k) => [k, state[k]]));
+}
+
+function sameView(a, b) {
+  return !!a && !!b && VIEW_KEYS.every((k) => a[k] === b[k]);
+}
+
+function recordView({ replace = false } = {}) {
+  if (!state.data) return;
+  const view = viewSnapshot();
+  const cur = history.state || {};
+  if (replace || !cur.view) {
+    history.replaceState({ ...cur, view }, "");
+  } else if (!sameView(cur.view, view)) {
+    history.pushState({ view }, "");
+  }
+}
+
+function applyView(view) {
+  if (!state.root || !view) return;
+  if (view.category !== state.category) {
+    const data = view.category === "exam" ? state.root.exam : state.root;
+    if (!data) return;
+    state.category = view.category;
+    state.data = data;
+    renderCategoryChrome();
+  }
+  Object.assign(state, view);
+  $("search-input").value = state.search;
+  $("overlap-select").value = state.overlap;
   syncPeriodControls();
   refreshForActivePeriod();
 }
@@ -1718,13 +1766,8 @@ function renderWatchlistTab() {
   `;
 }
 
-// Tab changes get their own history entry, so the back button returns to the previous tab
-// instead of leaving the dashboard.
 function goToTab(tab) {
-  if (tab !== state.activeTab) {
-    state.activeTab = tab;
-    history.pushState({ tab }, "");
-  }
+  state.activeTab = tab;
   renderActiveTab();
 }
 
@@ -1840,7 +1883,7 @@ function openBookModal(bookId) {
   document.querySelector("#detail-modal .modal-sheet").scrollTop = 0;
   $("modal-close-btn").focus();
   if (!(history.state && history.state.modal)) {
-    history.pushState({ tab: state.activeTab, modal: true }, "");
+    history.pushState({ view: viewSnapshot(), modal: true }, "");
   }
 }
 
@@ -2407,15 +2450,19 @@ function bindEvents() {
   });
   $("detail-modal").addEventListener("scroll", () => ($("chart-tip").hidden = true), true);
 
-  history.replaceState({ tab: state.activeTab }, "");
+  // Handlers run first; record the resulting view once they are done. Clicks inside the book
+  // detail change nothing in the view, so they add no entry. The search box records on change
+  // (Enter or leaving the box), not on every keystroke.
+  const recordAfter = (e) => {
+    if (e.target instanceof Element && e.target.closest("#detail-modal, #gate-view")) return;
+    setTimeout(recordView, 0);
+  };
+  document.addEventListener("click", recordAfter);
+  document.addEventListener("change", recordAfter);
   window.addEventListener("popstate", (e) => {
     const st = e.state || {};
     if (!st.modal) hideBookModal();
-    const tab = st.tab || "unified";
-    if (tab !== state.activeTab) {
-      state.activeTab = tab;
-      if (state.data) renderActiveTab();
-    }
+    if (st.view && !sameView(st.view, viewSnapshot())) applyView(st.view);
   });
 }
 
