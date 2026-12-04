@@ -12,7 +12,7 @@
     href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css?v=20261204-4" />
+  <link rel="stylesheet" href="./styles.css?v=20261204-6" />
 </head>
 <body>
   <!-- Loading (shown while restoring a saved session) -->
@@ -82,7 +82,7 @@
       <section id="category-bar" class="category-bar" aria-label="분야 전환" hidden>
         <div class="seg" role="group" aria-label="IT 도서와 컴퓨터 수험서 전환">
           <button type="button" class="seg-btn category-seg-btn is-active" data-category="it" aria-pressed="true">IT 도서</button>
-          <button type="button" class="seg-btn category-seg-btn" data-category="exam" aria-pressed="false" disabled title="준비 중">컴퓨터 수험서</button>
+          <button type="button" class="seg-btn category-seg-btn" data-category="overall" aria-pressed="false">종합</button>
         </div>
       </section>
 
@@ -277,7 +277,7 @@
           <div id="stats-trend-summary" class="stats-summary"></div>
         </div>
 
-        <div class="stats-section">
+        <div class="stats-section topic-stats-section">
           <div class="rule">
             <span class="line" aria-hidden="true"></span>
             <h2 id="stats-topic-title" class="heading">주제별 시장 현황</h2>
@@ -413,6 +413,6 @@
   </div>
 
   <div id="chart-tip" class="chart-tip" role="tooltip" hidden></div>
-  <script src="./app.js?v=20261204-4" defer></script>
+  <script src="./app.js?v=20261204-6" defer></script>
 </body>
 </html>

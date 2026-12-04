@@ -157,17 +157,18 @@ class TestRunPipelineHistorySafety(unittest.TestCase):
         latest = read_encrypted_json(self.latest, pw)
         history = read_encrypted_json(self.history, pw)
         self.assertEqual([r["title"] for r in latest["unified"]], ["테스트 도서"])
-        self.assertEqual(latest["exam"]["unified"][0]["title"], "2027 시나공 정보처리기사 필기")
-        self.assertEqual(latest["exam"]["compact"], 1)  # the exam payload is compacted too
+        self.assertEqual(latest["overall"]["unified"][0]["title"], "종합 도서")
+        self.assertEqual(latest["overall"]["compact"], 1)  # the 종합 payload is compacted too
+        self.assertNotIn("exam", latest)  # exam is collected into the history only
+        self.assertEqual(history["exam"]["days"][0]["books"].__len__(), 1)
         self.assertEqual(len(history["exam"]["days"]), 2)
         # Exam and 종합 are collected like IT: store weekly/monthly lists in their own history.
         self.assertEqual(len(history["exam"]["weeks"]), 9)
         self.assertEqual(len(history["exam"]["months"]), 7)
-        self.assertEqual(latest["exam"]["periods"]["weekly"]["items"]["2026-W48"]["source"], "store_weekly")
+        self.assertEqual(latest["overall"]["periods"]["weekly"]["items"]["2026-W48"]["source"], "store_weekly")
         self.assertEqual(len(history["overall"]["days"]), 2)
         self.assertEqual(len(history["overall"]["weeks"]), 9)
         self.assertEqual(len(history["overall"]["months"]), 7)
-        self.assertNotIn("overall", latest)  # collected only, not in the dashboard bundle
 
         # A day when every exam list fails keeps the exam history instead of dropping it.
         self.assertEqual(self._run(pw, date_kst="2026-12-05", exam_ok=False)[0], 0)

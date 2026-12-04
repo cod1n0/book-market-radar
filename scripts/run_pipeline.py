@@ -6,8 +6,8 @@ earlier weeks not yet in the history), and the monthly lists of the latest finis
 once the sales day is 5+ days past its end (plus up to ``--backfill-months`` earlier months).
 
 The computer-exam ("exam") and all-subject 종합 ("overall") categories are collected the same
-way, each with its own history under ``history["exam"]`` / ``history["overall"]``. The exam
-category also goes into the latest bundle; "overall" is only collected for now.
+way, each with its own history under ``history["exam"]`` / ``history["overall"]``. Only
+"overall" also goes into the latest (dashboard) bundle; the exam category is history only.
 """
 
 from __future__ import annotations
@@ -87,8 +87,8 @@ def weeks_to_crawl(history: dict[str, Any], data_date: date, backfill_weeks: int
     )
 
 
-# Categories built into the latest (dashboard) bundle besides IT. "overall" stays in the history only.
-LATEST_CATEGORIES = ("exam",)
+# Categories built into the latest (dashboard) bundle besides IT. "exam" stays in the history only.
+LATEST_CATEGORIES = ("overall",)
 
 
 def _period_crawls(category: str, history: dict[str, Any], data_date: date, args: argparse.Namespace) -> tuple[list, list]:

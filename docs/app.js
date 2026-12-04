@@ -36,8 +36,8 @@ const MATRIX_SALES_METRICS = [
 ];
 
 const state = {
-  root: null, // decrypted payload; the IT category, with the exam category under root.exam
-  data: null, // the category currently shown (root or root.exam)
+  root: null, // decrypted payload; the IT category, with the 종합 category under root.overall
+  data: null, // the category currently shown (root or root.overall)
   category: "it",
   granularity: "daily",
   periodKey: null,
@@ -245,7 +245,7 @@ async function tryUnlock(password, { silentFail = false } = {}) {
 
   // Decryption succeeded: the password is right even if rendering fails below.
   const root = normalizePayload(hydratePayload(payload));
-  if (root.exam) root.exam = normalizePayload(hydratePayload(root.exam));
+  if (root.overall) root.overall = normalizePayload(hydratePayload(root.overall));
   state.root = root;
   state.category = "it";
   state.data = root;
@@ -464,9 +464,8 @@ function recordView({ replace = false } = {}) {
 
 function applyView(view) {
   if (!state.root || !view) return;
-  if (view.category === "exam" && !EXAM_VIEW_ENABLED) return;
   if (view.category !== state.category) {
-    const data = view.category === "exam" ? state.root.exam : state.root;
+    const data = categoryData(view.category);
     if (!data) return;
     state.category = view.category;
     state.data = data;
@@ -663,7 +662,7 @@ function sortBooks(books) {
 
 const CATEGORY_TEXT = {
   it: { noun: "IT 도서", top: "IT Top 300", limit: 300 },
-  exam: { noun: "컴퓨터 수험서", top: "컴퓨터 수험서 Top 100", limit: 100 },
+  overall: { noun: "종합", top: "종합 Top 300", limit: 300 },
 };
 
 function catText() {
@@ -678,27 +677,30 @@ function kyoboAdjNote(b) {
   return adj && b.kyobo_rank ? `수험서 제외 ${adj}위` : "";
 }
 
-// The 컴퓨터 수험서 category is still collected and stored, but not selectable for now.
-const EXAM_VIEW_ENABLED = false;
+// IT is the payload root; the all-subject 종합 list rides along under root.overall.
+// (컴퓨터 수험서 is collected into the history but not sent to the dashboard.)
+function categoryData(category) {
+  if (!state.root) return null;
+  return category === "it" ? state.root : state.root[category] || null;
+}
 
 function syncCategoryControls() {
-  $("category-bar").hidden = !(state.root && state.root.exam);
+  $("category-bar").hidden = !categoryData("overall");
   document.querySelectorAll(".category-seg-btn").forEach((btn) => {
     const active = btn.dataset.category === state.category;
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-pressed", String(active));
-    if (btn.dataset.category === "exam") {
-      btn.disabled = !EXAM_VIEW_ENABLED;
-      btn.title = EXAM_VIEW_ENABLED ? "" : "준비 중";
-    }
   });
+  // IT topic tags say little about the all-subject list: hide the topic filter and tags.
+  $("app-view").classList.toggle("is-overall", state.category === "overall");
 }
 
 function setCategory(category) {
   if (!state.root || category === state.category) return;
-  if (category === "exam" && (!EXAM_VIEW_ENABLED || !state.root.exam)) return;
+  const data = categoryData(category);
+  if (!data) return;
   state.category = category;
-  state.data = category === "exam" ? state.root.exam : state.root;
+  state.data = data;
   // Filters refer to the other category's publishers and topics, so start clean.
   Object.assign(state, { search: "", publisher: "", overlap: "all", topic: "", sortKey: "rank", sortDir: "asc", page: 1 });
   $("search-input").value = "";
@@ -881,9 +883,9 @@ function renderStandardRankingTable(period) {
     ? `세 서점의 월간 베스트(${period.range_start}~${period.range_end})로 일간과 같은 방식으로 통합점수를 계산합니다. YES24 월별 베스트는 당월이 계속 누적되므로 끝난 달만 쓰고, 월말 뒤 5일이 지나기 전에 받은 달은 '잠정'으로 표시한 뒤 그 뒤 확정 목록으로 다시 받습니다. 이전 기간 순위 대조는 상단 '순위 변동표'에서 확인할 수 있습니다.`
     : isMultiDayMode
     ? `${GRANULARITY_LABELS[state.granularity]} 평균 통합점수 기준 정렬(${period.days_count}일 누적 · 미진입일은 0점으로 평균 · 동점 시 진입일수 및 최대 판매지수 우선). 이전 기간 순위 대조는 상단 '순위 변동표'에서 확인할 수 있습니다.`
-    : state.category === "exam"
-    ? "각 서점 컴퓨터 수험서 분야 순위 점수(1~100위, 알라딘은 판매 규모를 감안해 0.7 가중)와 다중 서점 교차 진입 가산점을 합산해 100점 만점으로 산출합니다. 행을 클릭하면 상세 추이를 볼 수 있습니다."
-    : "각 서점 순위 점수(1~300위, 알라딘은 판매 규모를 감안해 0.7 가중)와 다중 서점 교차 진입 가산점을 합산해 100점 만점으로 산출합니다. 교보 목록에 섞인 수험서는 '컴퓨터 수험서' 분야로 옮기고, 교보 점수는 수험서를 제외한 순위로 계산합니다. 행을 클릭하면 상세 추이를 볼 수 있습니다.";
+    : state.category === "overall"
+    ? "각 서점 국내도서 종합 베스트 순위 점수(1~300위, 세 서점 같은 가중치)와 다중 서점 교차 진입 가산점을 합산해 100점 만점으로 산출합니다. 행을 클릭하면 상세 추이를 볼 수 있습니다."
+    : "각 서점 순위 점수(1~300위, 알라딘은 판매 규모를 감안해 0.7 가중)와 다중 서점 교차 진입 가산점을 합산해 100점 만점으로 산출합니다. 교보 목록에 섞인 컴퓨터 수험서는 통합 순위에서 빼고, 교보 점수는 수험서를 제외한 순위로 계산합니다. 행을 클릭하면 상세 추이를 볼 수 있습니다.";
 
   const allRows = period.rankings || [];
   const filtered = sortBooks(filterBooks(allRows));

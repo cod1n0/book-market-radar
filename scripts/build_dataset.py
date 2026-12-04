@@ -1459,7 +1459,7 @@ def build_datasets(
 
     ``crawl_result`` holds one sales day's daily lists (``date_kst`` = that day).
     ``category`` is "it" (general IT books; exam books removed), "exam" (computer exam books)
-    or "overall" (the all-subject 종합 list, stores weighed equally; collected, not shown yet).
+    or "overall" (the all-subject 종합 list, stores weighed equally).
     ``weekly_crawls``: the stores' weekly lists for Monday–Sunday weeks (``crawl_week``
     output, may be empty). When given, or when the history already has ``weeks``, they are
     kept in ``history["weeks"]`` and the weekly view is built from them. Without them (the
@@ -1861,8 +1861,9 @@ def save_encrypted_outputs(
     latest_path = out_dir / "latest.enc.json"
     history_path = out_dir / "history.enc.json"
     compact = compact_latest_payload(latest_payload)
-    if isinstance(latest_payload.get("exam"), dict):
-        compact = {**compact, "exam": compact_latest_payload(latest_payload["exam"])}
+    for category in CATEGORIES:
+        if category != "it" and isinstance(latest_payload.get(category), dict):
+            compact = {**compact, category: compact_latest_payload(latest_payload[category])}
     write_encrypted_json(latest_path, compact, password)
     write_encrypted_json(history_path, history_payload, password)
     return latest_path, history_path
