@@ -37,10 +37,16 @@ SCORE_VERSION = 4
 # 2-4x below YES24's sales index for the same book); the exact ratio cannot be read off
 # the data because each store defines its index differently, so this is a chosen value.
 STORE_WEIGHTS = {"yes24": 1.0, "kyobo": 1.0, "aladin": 0.7}
+# Per-category overrides. The all-subject 종합 list weighs the three stores equally.
+CATEGORY_STORE_WEIGHTS = {"overall": {"yes24": 1.0, "kyobo": 1.0, "aladin": 1.0}}
+
+
+def store_weights(category: str = "it") -> dict[str, float]:
+    return CATEGORY_STORE_WEIGHTS.get(category, STORE_WEIGHTS)
 MULTI_STORE_BONUS = {3: 22.0, 2: 10.0}
 EXAM_TOPIC = "자격증/수험서"
 KYOBO_EXAM_CLST_PREFIX = "3328"  # Kyobo 컴퓨터/IT > 컴퓨터 수험서
-CATEGORIES = ("it", "exam")
+CATEGORIES = ("it", "exam", "overall")
 # "급상승 1위" highlight only considers books inside this unified rank, so a jump
 # from 340위 to 292위 does not outrank real movers near the top of the chart.
 HIGHLIGHT_MAX_RANK = 100
@@ -164,6 +170,7 @@ def compute_composite_score(
     yes24_rank: int | None,
     kyobo_rank: int | None,
     aladin_rank: int | None,
+    weights: dict[str, float] | None = None,
 ) -> float:
     """0-100 score: weighted per-store rank points + multi-store consensus bonus.
 
@@ -174,9 +181,10 @@ def compute_composite_score(
     present = {store: r for store, r in ranks.items() if r is not None}
     if not present:
         return 0.0
-    pts = sum(STORE_WEIGHTS[store] * _rank_points(r) for store, r in present.items())
+    weights = weights or STORE_WEIGHTS
+    pts = sum(weights[store] * _rank_points(r) for store, r in present.items())
     bonus = MULTI_STORE_BONUS.get(len(present), 0.0)
-    max_total = 100.0 * sum(STORE_WEIGHTS.values()) + MULTI_STORE_BONUS[3]
+    max_total = 100.0 * sum(weights.values()) + MULTI_STORE_BONUS[3]
     return round(min(100.0, (pts + bonus) / max_total * 100.0), 1)
 
 
@@ -223,10 +231,14 @@ def prepare_category_stores(
     in, so Kyobo items are re-ranked among the remaining books; YES24/Aladin keep their rank.
     "exam": lists are used as crawled, except Kyobo's exam category, which files a few
     general books too; those are dropped and the rest re-ranked.
+    "overall": lists are used as crawled.
     """
     out: dict[str, list[dict[str, Any]]] = {}
     for store, items in stores.items():
         items = items or []
+        if category == "overall":
+            out[store] = [{**it, "rank_adj": it["rank"]} for it in items]
+            continue
         if category != "it":
             if store == "kyobo":
                 kept = sorted((it for it in items if is_exam_book(it, store)), key=lambda it: it["rank"])
@@ -270,7 +282,7 @@ def _rescore_history_day(
         adj = {bid: rec["kr"] for bid, rec in books.items() if rec.get("kr") is not None}
     for bid, rec in books.items():
         rec["ka"] = adj.get(bid)
-        rec["sc"] = compute_composite_score(rec.get("yr"), rec["ka"], rec.get("ar"))
+        rec["sc"] = compute_composite_score(rec.get("yr"), rec["ka"], rec.get("ar"), store_weights(category))
 
     def sort_key(item: tuple[str, dict[str, Any]]) -> tuple[Any, ...]:
         bid, rec = item
@@ -1211,7 +1223,7 @@ def _score_store_lists(
         a_sales = a.get("sales_point") if a else None
 
         k_rank_adj = k["rank_adj"] if k else None
-        score = compute_composite_score(y_rank, k_rank_adj, a_rank)
+        score = compute_composite_score(y_rank, k_rank_adj, a_rank, store_weights(category))
         min_rank = min(r for r in (y_rank, k_rank, a_rank) if r is not None)
         bid = _build_stable_id(entry)
         tk = entry["title_key"]
@@ -1446,7 +1458,8 @@ def build_datasets(
     """Build (latest_dashboard_payload, updated_history_payload) from crawl output.
 
     ``crawl_result`` holds one sales day's daily lists (``date_kst`` = that day).
-    ``category`` is "it" (general IT books; exam books removed) or "exam" (computer exam books).
+    ``category`` is "it" (general IT books; exam books removed), "exam" (computer exam books)
+    or "overall" (the all-subject 종합 list, stores weighed equally; collected, not shown yet).
     ``weekly_crawls``: the stores' weekly lists for Monday–Sunday weeks (``crawl_week``
     output, may be empty). When given, or when the history already has ``weeks``, they are
     kept in ``history["weeks"]`` and the weekly view is built from them. Without them (the

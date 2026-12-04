@@ -84,3 +84,24 @@ class TestCrawlPeriods(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCategoryScoring(unittest.TestCase):
+    def test_overall_weighs_stores_equally_and_keeps_lists_as_crawled(self) -> None:
+        import crawl_bookstores
+        from build_dataset import compute_composite_score, prepare_category_stores, store_weights
+
+        # 종합: Aladin counts as much as the other stores (IT keeps Aladin at 0.7).
+        self.assertEqual(store_weights("overall")["aladin"], 1.0)
+        self.assertEqual(store_weights("it")["aladin"], 0.7)
+        self.assertGreater(
+            compute_composite_score(None, None, 1, store_weights("overall")),
+            compute_composite_score(None, None, 1),
+        )
+        kyobo = [{"rank": 1, "title": "2027 시나공 정보처리기사", "category_code": "332801"}, {"rank": 2, "title": "소설"}]
+        out = prepare_category_stores({"kyobo": kyobo}, "overall")
+        self.assertEqual([(it["title"], it["rank_adj"]) for it in out["kyobo"]], [("2027 시나공 정보처리기사", 1), ("소설", 2)])
+
+        # YES24 has no daily list for the exam sub-category (it would return its parent's list).
+        with self.assertRaises(crawl_bookstores.PeriodUnavailable):
+            crawl_bookstores.crawl_yes24(category="exam", day=date(2026, 12, 3))

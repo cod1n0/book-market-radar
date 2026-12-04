@@ -51,14 +51,26 @@ def _snapshot(date_kst: str, title: str, isbn: str, ok: bool = True) -> dict:
     }
 
 
-def _fake_crawl(limit: int = 300, exam_limit: int = 100, *, date_kst: str = "2026-12-03", exam_ok: bool = True) -> dict:
+def _fake_crawl(
+    limit: int = 300,
+    exam_limit: int = 300,
+    overall_limit: int = 300,
+    *,
+    date_kst: str = "2026-12-03",
+    exam_ok: bool = True,
+) -> dict:
     result = _snapshot(date_kst, "테스트 도서", "9788900000000")
     result["exam"] = _snapshot(date_kst, "2027 시나공 정보처리기사 필기", "9791100000000", ok=exam_ok)
+    result["overall"] = _snapshot(date_kst, "종합 도서", "9788900000009")
     return result
 
 
-def _fake_week(week_start, limit: int = 300) -> dict:
-    snap = _snapshot(week_start.isoformat(), "주간 도서", "9788900000001")
+WEEK_TITLES = {"it": "주간 도서", "exam": "2027 이기적 컴활 1급", "overall": "주간 종합 도서"}
+MONTH_TITLES = {"it": "월간 도서", "exam": "2027 시나공 컴활 2급", "overall": "월간 종합 도서"}
+
+
+def _fake_week(week_start, limit: int = 300, category: str = "it") -> dict:
+    snap = _snapshot(week_start.isoformat(), WEEK_TITLES[category], f"97889000001{len(category):02d}")
     del snap["date_kst"]
     end = week_start.toordinal() + 6
     from datetime import date
@@ -66,10 +78,10 @@ def _fake_week(week_start, limit: int = 300) -> dict:
     return {**snap, "week_start": week_start.isoformat(), "week_end": date.fromordinal(end).isoformat()}
 
 
-def _fake_month(month, limit: int = 300, final: bool = True) -> dict:
+def _fake_month(month, limit: int = 300, final: bool = True, category: str = "it") -> dict:
     from datetime import date, timedelta
 
-    snap = _snapshot(month.isoformat(), "월간 도서", "9788900000002")
+    snap = _snapshot(month.isoformat(), MONTH_TITLES[category], f"97889000002{len(category):02d}")
     del snap["date_kst"]
     next_month = (month + timedelta(days=32)).replace(day=1)
     return {
@@ -90,7 +102,7 @@ class TestRunPipelineHistorySafety(unittest.TestCase):
 
     def _run(self, password: str, **crawl_kwargs: object) -> tuple[int, mock.Mock]:
         argv = ["run_pipeline.py", "--data-dir", str(self.data_dir)]
-        fake = lambda limit, exam_limit: _fake_crawl(limit, exam_limit, **crawl_kwargs)  # noqa: E731
+        fake = lambda limit, exam_limit, overall_limit: _fake_crawl(limit, exam_limit, overall_limit, **crawl_kwargs)  # noqa: E731
         with (
             mock.patch.object(sys, "argv", argv),
             mock.patch.dict(os.environ, {"DASHBOARD_PASSWORD": password}),
@@ -148,6 +160,14 @@ class TestRunPipelineHistorySafety(unittest.TestCase):
         self.assertEqual(latest["exam"]["unified"][0]["title"], "2027 시나공 정보처리기사 필기")
         self.assertEqual(latest["exam"]["compact"], 1)  # the exam payload is compacted too
         self.assertEqual(len(history["exam"]["days"]), 2)
+        # Exam and 종합 are collected like IT: store weekly/monthly lists in their own history.
+        self.assertEqual(len(history["exam"]["weeks"]), 9)
+        self.assertEqual(len(history["exam"]["months"]), 7)
+        self.assertEqual(latest["exam"]["periods"]["weekly"]["items"]["2026-W48"]["source"], "store_weekly")
+        self.assertEqual(len(history["overall"]["days"]), 2)
+        self.assertEqual(len(history["overall"]["weeks"]), 9)
+        self.assertEqual(len(history["overall"]["months"]), 7)
+        self.assertNotIn("overall", latest)  # collected only, not in the dashboard bundle
 
         # A day when every exam list fails keeps the exam history instead of dropping it.
         self.assertEqual(self._run(pw, date_kst="2026-12-05", exam_ok=False)[0], 0)
@@ -155,6 +175,16 @@ class TestRunPipelineHistorySafety(unittest.TestCase):
         self.assertEqual(len(history["days"]), 3)
         self.assertEqual(len(history["exam"]["days"]), 2)
         self.assertNotIn("exam", read_encrypted_json(self.latest, pw))
+
+    def test_old_exam_history_without_store_lists_is_reset(self) -> None:
+        from crypto_utils import write_encrypted_json
+
+        pw = "RightPass123"
+        old_exam = {"days": [{"date": "2026-12-01", "books": {}, "status": {}}], "book_meta": {}}
+        write_encrypted_json(self.history, {"sources": "daily-lists-v1", "days": [], "exam": old_exam}, pw)
+        self.assertEqual(self._run(pw)[0], 0)
+        history = read_encrypted_json(self.history, pw)
+        self.assertEqual([d["date"] for d in history["exam"]["days"]], ["2026-12-03"])
 
 
 if __name__ == "__main__":
