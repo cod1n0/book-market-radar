@@ -464,6 +464,7 @@ function recordView({ replace = false } = {}) {
 
 function applyView(view) {
   if (!state.root || !view) return;
+  if (view.category === "exam" && !EXAM_VIEW_ENABLED) return;
   if (view.category !== state.category) {
     const data = view.category === "exam" ? state.root.exam : state.root;
     if (!data) return;
@@ -677,18 +678,25 @@ function kyoboAdjNote(b) {
   return adj && b.kyobo_rank ? `수험서 제외 ${adj}위` : "";
 }
 
+// The 컴퓨터 수험서 category is still collected and stored, but not selectable for now.
+const EXAM_VIEW_ENABLED = false;
+
 function syncCategoryControls() {
   $("category-bar").hidden = !(state.root && state.root.exam);
   document.querySelectorAll(".category-seg-btn").forEach((btn) => {
     const active = btn.dataset.category === state.category;
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-pressed", String(active));
+    if (btn.dataset.category === "exam") {
+      btn.disabled = !EXAM_VIEW_ENABLED;
+      btn.title = EXAM_VIEW_ENABLED ? "" : "준비 중";
+    }
   });
 }
 
 function setCategory(category) {
   if (!state.root || category === state.category) return;
-  if (category === "exam" && !state.root.exam) return;
+  if (category === "exam" && (!EXAM_VIEW_ENABLED || !state.root.exam)) return;
   state.category = category;
   state.data = category === "exam" ? state.root.exam : state.root;
   // Filters refer to the other category's publishers and topics, so start clean.

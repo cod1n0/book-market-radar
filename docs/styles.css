@@ -217,6 +217,12 @@ code {
   background: var(--wash);
 }
 
+.seg-btn:disabled {
+  color: var(--faint);
+  background: transparent;
+  cursor: not-allowed;
+}
+
 .seg-btn.is-active {
   background: var(--ink);
   color: var(--paper);
