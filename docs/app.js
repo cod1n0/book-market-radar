@@ -520,12 +520,13 @@ function syncPeriodControls() {
 
   const period = getActivePeriod();
   const badge = $("period-badge");
+  badge.hidden = false;
   if (!period) {
     badge.textContent = "데이터 없음";
   } else if (state.granularity === "daily") {
-    badge.textContent = period.has_prev
-      ? `전일(${period.prev_label}) 비교`
-      : "1일 차 기준";
+    // The selected date already says which sales day it is; no comparison note.
+    badge.textContent = "";
+    badge.hidden = true;
   } else {
     badge.textContent = period.has_prev
       ? `${periodSpanText(period)} · ${PREV_LABEL_PREFIX[state.granularity]}(${period.prev_period}) 비교`
